@@ -6,6 +6,24 @@ if (!defined('DOL_DOCUMENT_ROOT')) {
 }
 
 /**
+ * Keep DAV representations independent of the client's Accept-Language header.
+ * Native "auto" detection would change ETags and journal unchanged resources
+ * whenever two clients request different languages for the same DAV account.
+ *
+ * @param User $user Authenticated DAV account
+ * @return string Explicit native language, instance default or English fallback
+ */
+function cdav_get_sync_language($user)
+{
+	$languages = array((string) ($user->conf->MAIN_LANG_DEFAULT ?? ''), (string) ($user->lang ?? ''), getDolGlobalString('MAIN_LANG_DEFAULT'));
+	foreach ($languages as $language) {
+		$language = trim($language);
+		if ($language !== '' && $language !== 'auto') return $language;
+	}
+	return 'en_US';
+}
+
+/**
  * Initialize the historical sync constants identically for DAV and ICS feeds.
  * Existing definitions keep precedence over native entity-specific settings.
  *

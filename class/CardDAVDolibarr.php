@@ -7,6 +7,8 @@ use Sabre\CardDAV;
 use Sabre\DAV;
 use Sabre\DAV\Exception\Forbidden;
 
+require_once dirname(__DIR__).'/lib/cdav_config.lib.php';
+
 /**
  * Dolibarr CardDAV backend
  *
@@ -83,12 +85,9 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 		$this->entity = max(1, (int) ($conf->entity ?? 1));
 		$this->syncStore = new \Dolibarr\CDav\SyncStore($db, $this->entity);
 		$this->vcardStore = new \Dolibarr\CDav\VCardStore($db, $this->entity);
-		if (!empty($this->user->lang)) {
-			// The bootstrap language may already be loaded before HTTP Basic auth.
-			// A dedicated translator guarantees the authenticated user's language.
-			$this->langs = new \Translate('', $conf);
-			$this->langs->setDefaultLang($this->user->lang);
-		}
+		// "auto" must resolve to the instance default, never the requesting client.
+		$this->langs = new \Translate('', $conf);
+		$this->langs->setDefaultLang(\cdav_get_sync_language($this->user));
 		$this->langs->load("companies");
 		$this->langs->load("suppliers");
 		$this->langs->load("dict");

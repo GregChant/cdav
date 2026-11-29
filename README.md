@@ -17,6 +17,12 @@ You can :
 
 Each user can access his/her contacts and thirdparties address books (public and own private contacts), his/her own calendar and other users calendars according to his/her rights.
 
+DAV exports use the personal language selected under **User interface**, then
+the language in the user record, then the instance default. Automatic or empty
+values are skipped, with English as the final fallback. Client language headers
+do not change resource ETags or create sync journal entries for unchanged
+contacts, companies or appointments.
+
 Dolibarr contact informations fill personnal informations in client software cards (including contact photo).
 
 Society (thirdparty) informations (to which contact is attached) fill professional informations in client software cards.
@@ -111,6 +117,13 @@ the selected professional's name, photo and business contact details, respecting
 native public-field visibility preferences. Reactivate CDav once after updating
 to install the technical group-receipt mapping table; profiles and publication
 keys are preserved.
+
+Version 6.5.5 loads the DAV account's personal interface language and uses a
+stable language for calendar and address-book exports. Automatic or empty
+preferences fall back to explicit account/instance settings, then English,
+instead of the requesting client's language. Alternating client languages no
+longer changes unchanged resource bytes, ETags, collection tags or sync tokens.
+This update does not purge existing journal history or change its retention.
 
 Version 6.5.4 handles Outlook invitations that repeat the organizer as both a
 required attendee and chair, including previously imported copies and repeated

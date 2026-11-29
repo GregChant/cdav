@@ -24,9 +24,19 @@ if (($argv[1] ?? '') === '--probe') {
 		define('DOL_DOCUMENT_ROOT', $probe['root']);
 		require DOL_DOCUMENT_ROOT.'/core/lib/functions.lib.php';
 		$conf = (object) array('global' => (object) $probe['settings']);
-		foreach ($probe['predefined'] as $name => $value) define($name, $value);
+		foreach ($probe['predefined'] ?? array() as $name => $value) define($name, $value);
 		$_SERVER['HTTP_HOST'] = 'sync.example.test';
 		require dirname(__DIR__).'/lib/cdav_config.lib.php';
+		if ($probe['kind'] === 'language') {
+			require DOL_DOCUMENT_ROOT.'/core/class/translate.class.php';
+			$conf->file = (object) array('dol_document_root' => array('main' => DOL_DOCUMENT_ROOT));
+			$_SERVER['HTTP_ACCEPT_LANGUAGE'] = $probe['accept_language'];
+			$langs = new Translate('', $conf);
+			$langs->setDefaultLang(cdav_get_sync_language((object) array('lang' => $probe['user_language'],
+				'conf' => (object) array('MAIN_LANG_DEFAULT' => $probe['personal_language'] ?? ''))));
+			echo json_encode($langs->getDefaultLang());
+			exit;
+		}
 		cdav_initialize_sync_constants();
 		cdav_initialize_sync_constants();
 		$values = array();
@@ -112,7 +122,29 @@ try {
 		$expected = array_replace($defaults, array_map(static fn($value) => is_numeric($value) ? (int) $value : $value, $settings), $predefined);
 		if ($actual !== $expected) throw new RuntimeException('Native settings, defaults, precedence or idempotency changed');
 	}
+	foreach (array(
+		array('fr_CH', 'de_DE', '', 'fr_CH'),
+		array('auto', 'fr_FR', '', 'fr_FR'),
+		array('', 'fr_FR', '', 'fr_FR'),
+		array(null, 'fr_FR', '', 'fr_FR'),
+		array('auto', 'auto', '', 'en_US'),
+		array('', '', '', 'en_US'),
+		array('en_US', 'auto', '', 'en_US'),
+		array('de_DE', 'en_US', 'fr_CH', 'fr_CH'),
+		array('auto', 'fr_FR', 'auto', 'fr_FR'),
+		array(null, 'auto', 'auto', 'en_US'),
+		array(null, 'auto', 'fr_CH', 'fr_CH'),
+	) as list($userLanguage, $instanceLanguage, $personalLanguage, $expectedLanguage)) {
+		foreach (array('fr-FR,fr;q=0.9', 'en-US,en;q=0.9', '', 'de-CH,de;q=0.9') as $acceptLanguage) {
+			$actual = json_decode(syncBootstrapProbe(array('kind' => 'language', 'root' => $root,
+				'settings' => array('MAIN_LANG_DEFAULT' => $instanceLanguage), 'user_language' => $userLanguage,
+				'personal_language' => $personalLanguage,
+				'accept_language' => $acceptLanguage)), true, 512, JSON_THROW_ON_ERROR);
+			if ($actual !== $expectedLanguage) throw new RuntimeException('DAV language must remain stable across client headers and honor user/instance settings');
+		}
+	}
 	echo "PASS sync bootstrap: native globals, entry-point flags, custom/external paths, failure boundary and entity settings.\n";
+	echo "PASS sync language: explicit user preference, automatic/empty accounts, instance default and deterministic fallback across client headers.\n";
 } finally {
 	syncBootstrapCleanup($temporary);
 }

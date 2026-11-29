@@ -7,6 +7,106 @@ if (PHP_SAPI !== 'cli') {
 }
 
 /**
+ * Alternate client languages without editing native data or growing the journal.
+ * @param DoliDB $db Isolated native database
+ * @param User $actor Fixture DAV user
+ * @param string $baseUrl Local DAV endpoint
+ * @param string $password Fixture password
+ * @param string $prefix Unique native fixture prefix
+ * @param array $created Fixture identifiers owned by the caller
+ * @return void
+ */
+function calendarLanguageLiveChecks($db, $actor, $baseUrl, $password, $prefix, array &$created)
+{
+	global $conf;
+	$entity = (int) $conf->entity;
+	require_once DOL_DOCUMENT_ROOT.'/core/lib/functions2.lib.php';
+	$company = new Societe($db);
+	$company->name = $prefix.' Language company';
+	$company->client = 1;
+	$companyId = (int) $company->create($actor);
+	liveAssert($companyId > 0, 'Unable to create the language fixture company');
+	$created['thirdparties'][] = $companyId;
+	$contact = new Contact($db);
+	$contact->lastname = $prefix.' Language contact';
+	$contact->socid = $companyId;
+	$contact->priv = 1;
+	$contactId = (int) $contact->create($actor);
+	liveAssert($contactId > 0, 'Unable to create the language fixture contact');
+	$created['contacts'][] = $contactId;
+	$event = new ActionComm($db);
+	$event->type_code = $event->code = 'AC_RDV';
+	$event->label = $prefix.' Language appointment';
+	$event->datep = strtotime('+2 days 09:00 UTC');
+	$event->datef = $event->datep + 1800;
+	$event->percentage = -1;
+	$event->userownerid = (int) $actor->id;
+	$event->userassigned = array((int) $actor->id => array('id' => (int) $actor->id, 'transparency' => 1));
+	$eventId = (int) $event->create($actor);
+	liveAssert($eventId > 0, 'Unable to create the language fixture appointment');
+	$created['events'][] = $eventId;
+	$collections = array(
+		array('card', (int) $actor->id, liveDavPath(array('addressbooks', $actor->login, 'default'), true), $contactId.'-ct-'),
+		array('card', (int) $actor->id + 100000, liveDavPath(array('addressbooks', $actor->login, 'thirdparties'), true), $companyId.'-th-'),
+		array('cal', (int) $actor->id, liveDavPath(array('calendars', $actor->login, $actor->id.'-cal-'.$actor->login), true), $eventId.'-ev-'),
+	);
+	$originalLanguage = $actor->lang;
+	$originalPersonalLanguage = $actor->conf->MAIN_LANG_DEFAULT ?? '';
+	$defaultSnapshot = liveSnapshotConstant($db, 'MAIN_LANG_DEFAULT', $entity);
+	try {
+		foreach (array(array('auto', '', 'fr-FR', 'fr_FR'), array('', '', 'fr-FR', 'fr_FR'), array('en_US', '', 'en-US', 'fr_FR'),
+			array('de_DE', 'fr_CH', 'fr-CH', 'fr_FR'), array('', 'auto', 'en-US', 'auto'),
+			array('', 'fr_CH', 'fr-CH', 'auto')) as list($preference, $personalLanguage, $expectedLanguage, $instanceLanguage)) {
+			liveAssert(dolibarr_set_const($db, 'MAIN_LANG_DEFAULT', $instanceLanguage, 'chaine', 0, '', $entity) > 0,
+				'Unable to configure the fixture default language');
+			liveAssert((bool) $db->query('UPDATE '.MAIN_DB_PREFIX."user SET lang = '".$db->escape($preference)."' WHERE rowid = ".((int) $actor->id)),
+				'Unable to configure the fixture DAV language');
+			liveAssert(dol_set_user_param($db, $conf, $actor, array('MAIN_LANG_DEFAULT' => $personalLanguage), $entity) > 0,
+				'Unable to configure the personal DAV language');
+			$baseline = array();
+			foreach (array('fr-FR,fr;q=0.9', 'en-US,en;q=0.9', '', 'fr-CH,fr;q=0.9') as $acceptLanguage) {
+				foreach ($collections as list($scope, $collectionId, $path, $uriPrefix)) {
+					$headers = array('Depth: 0', 'Content-Type: application/xml; charset=utf-8', 'Accept-Language: '.$acceptLanguage);
+					$body = '<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><d:sync-token/><cs:getctag/></d:prop></d:propfind>';
+					$response = liveHttp($baseUrl, $actor->login, $password, 'PROPFIND', $path, $body, $headers);
+					liveHttpStatus($response, array(207), 'DAV discovery with alternating client languages');
+					$where = 'entity = '.$entity." AND scope = '".$scope."' AND collection_id = ".$collectionId;
+					$state = liveRow($db, 'SELECT uri FROM '.MAIN_DB_PREFIX.'cdav_sync_state WHERE '.$where
+						." AND uri LIKE '".$db->escape($uriPrefix)."%' LIMIT 1");
+					liveAssert($state !== null, 'Language fixture was absent from '.$scope.':'.$collectionId);
+					$get = liveHttp($baseUrl, $actor->login, $password, 'GET', $path.rawurlencode($state->uri), null, $headers);
+					liveHttpStatus($get, array(200), 'DAV resource with alternating client languages');
+					$snapshot = array('token' => liveSyncToken($response['body']), 'ctag' => liveCollectionTag($response['body']),
+						'etag' => $get['headers']['etag'] ?? '', 'data' => $get['body'],
+						'changes' => (int) liveRow($db, 'SELECT COUNT(*) AS nb FROM '.MAIN_DB_PREFIX.'cdav_sync_change WHERE '.$where)->nb);
+					liveAssert($snapshot['token'] !== '' && $snapshot['ctag'] !== '' && $snapshot['etag'] === '"'.md5($snapshot['data']).'"',
+						'Language fixture must advertise a token, CTag and canonical ETag');
+					$key = $scope.':'.$collectionId;
+					if (!isset($baseline[$key])) $baseline[$key] = $snapshot;
+					liveAssert($snapshot === $baseline[$key], 'Client language changed '.$key.' data, ETag, token or journal without a native edit (preference='
+						.var_export($preference, true).', Accept-Language='.$acceptLanguage
+						.', journal='.$baseline[$key]['changes'].' -> '.$snapshot['changes'].')');
+					if ($scope === 'card' && $collectionId === (int) $actor->id) {
+						liveAssert(str_contains(liveUnfold($snapshot['data']), 'LANGUAGE='.$expectedLanguage),
+							'DAV must honor the personal interface language, native user language or configured instance default');
+					}
+				}
+			}
+		}
+		$contact->lastname .= ' edited';
+		liveAssert($contact->update($contactId, $actor) > 0, 'Unable to edit the native language fixture contact');
+		$changed = liveHttp($baseUrl, $actor->login, $password, 'PROPFIND', $collections[0][2], $body, $headers);
+		liveHttpStatus($changed, array(207), 'DAV discovery after a real native edit');
+		liveAssert(liveSyncToken($changed['body']) !== $baseline['card:'.$actor->id]['token'], 'A real native edit must still advance the sync token');
+		liveOk('Automatic, empty and explicit DAV languages: calendar/contact/company bytes, ETags and tokens stay stable across clients without journal growth; real edits advance tokens');
+	} finally {
+		$db->query('UPDATE '.MAIN_DB_PREFIX."user SET lang = '".$db->escape($originalLanguage)."' WHERE rowid = ".((int) $actor->id));
+		dol_set_user_param($db, $conf, $actor, array('MAIN_LANG_DEFAULT' => $originalPersonalLanguage), $entity);
+		liveRestoreConstant($db, 'MAIN_LANG_DEFAULT', $entity, $defaultSnapshot);
+	}
+}
+
+/**
  * Read a fictitious native calendar through real HTTP with the normal PHP limit.
  * All appointments are created and removed through the existing native fixtures.
  *

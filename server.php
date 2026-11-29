@@ -134,16 +134,15 @@ $user = new User($db);
 
 if(isset($_SERVER['PHP_AUTH_USER']) && $_SERVER['PHP_AUTH_USER']!='')
 {
-	$user->fetch('',$_SERVER['PHP_AUTH_USER']);
+	$user->fetch('',$_SERVER['PHP_AUTH_USER'],'',1);
 	$user->loadRights();
 }
 
 // main.inc.php runs before HTTP Basic authentication, so its translator may
-// not use the DAV account's language. Recreate it for the authenticated user.
-if (!empty($user->lang)) {
-	$langs = new Translate('', $conf);
-	$langs->setDefaultLang($user->lang);
-}
+// use the client's language. A stable account/instance language prevents
+// unchanged resources from alternating ETags and growing the sync journal.
+$langs = new Translate('', $conf);
+$langs->setDefaultLang(cdav_get_sync_language($user));
 $langs->load("cdav@cdav");
 
 $cdavLib = new CdavLib($user, $db, $langs, true);

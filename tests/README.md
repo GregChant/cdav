@@ -31,6 +31,15 @@ la version de travail des fichiers CDav suivis par Git. Les créations de
 fichiers doivent être ajoutées à l'index pour figurer dans cette copie.
 Les processus et le répertoire temporaire sont supprimés à la fin du test.
 
+La qualification de la langue DAV couvre les contacts, tiers et rendez-vous
+natifs. Les requêtes alternent les langues des clients et vérifient l'identité
+des données, ETags, tags de collection et jetons, ainsi que l'absence de nouvelles
+lignes de journal pour une simple lecture. Les cas incluent une langue de fiche
+automatique ou vide, la préférence personnelle `fr_CH`, une langue globale
+automatique et le repli en anglais. Une vraie modification native doit toujours
+faire avancer le jeton. `sync_bootstrap.php` vérifie aussi ces priorités avec le
+traducteur natif, dans des processus distincts.
+
 Le [workflow GitHub](../.github/workflows/qa.yml) exécute `tests/qa.sh` pour
 chaque pull request et chaque push sur `23.0` ou `master`, avec PHP 8.4 et 8.5
 sur Dolibarr 23.0.4, 24.0.0 et la révision `f747b0d6` de la branche officielle
