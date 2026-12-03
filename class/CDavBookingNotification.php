@@ -33,6 +33,7 @@ class BookingNotification
 		global $conf, $langs, $mysoc;
 		require_once DOL_DOCUMENT_ROOT.'/core/class/translate.class.php';
 		require_once DOL_DOCUMENT_ROOT.'/core/class/CMailFile.class.php';
+		require_once dirname(__DIR__).'/lib/cdav_booking_languages.lib.php';
 		if (!preg_match('/^[a-f0-9]{32}$/D', $reference)
 			|| !is_string($contact['subject'] ?? null) || !mb_check_encoding($contact['subject'], 'UTF-8')
 			|| preg_match('/[\x00-\x1f\x7f]/u', $contact['subject'])
@@ -55,7 +56,8 @@ class BookingNotification
 		$messages = array();
 		foreach (array('customer' => $defaultLanguage, 'owner' => (string) ($owner->lang ?? $defaultLanguage)) as $role => $locale) {
 			$language = new \Translate('', $conf);
-			$language->setDefaultLang(preg_match('/^[a-z]{2,3}(?:_[A-Za-z0-9]{2,8})?$/D', $locale) ? $locale : $defaultLanguage);
+			$locale = preg_match('/^[a-z]{2,3}(?:_[A-Za-z0-9]{2,8})?$/D', $locale) ? $locale : $defaultLanguage;
+			$language->setDefaultLang(CDAV_BOOKING_LANGUAGES[$locale] ?? $locale);
 			// Native lookup first, with the current module parent also available for CLI tests.
 			$language->dir = array_values(array_unique(array_merge($language->dir, array(dirname(__DIR__, 2)))));
 			$language->loadLangs(array('main', 'cdav@cdav'));
@@ -67,7 +69,7 @@ class BookingNotification
 				$language->transnoentitiesnoconv('CDavBookingSubject').': '.$contact['subject'],
 				$language->transnoentitiesnoconv('CDavBookingClientAddress').":\n".((string) ($contact['address'] ?? '')),
 				$language->transnoentitiesnoconv('CDavBookingTimezone').': '.$timezone->getName(),
-				$language->transnoentitiesnoconv('CDavBookingMailPeriods').":\n".implode("\n", $periods), '',
+				$language->transnoentitiesnoconv(!empty($profile['config']['whole_day']) ? 'CDavBookingWholeDayMailPeriods' : 'CDavBookingMailPeriods').":\n".implode("\n", $periods), '',
 				$language->transnoentitiesnoconv('CDavBookingMailCustomer').': '.((string) ($contact['name'] ?? '')),
 				$language->transnoentitiesnoconv('Email').': '.((string) ($contact['email'] ?? '')),
 				$language->transnoentitiesnoconv('Phone').': '.((string) ($contact['phone'] ?? '')));

@@ -57,7 +57,9 @@ bouton de la configuration du module reste disponible pour l’administrateur.
    Cliquez sur **Nouveau calendrier**. Pour un premier calendrier, le formulaire
    de création s’affiche directement.
 2. Saisissez le **Nom du calendrier** que vos clients verront, par exemple
-   « Consultation de suivi ». Choisissez la **Durée du rendez-vous** puis la
+   « Consultation de suivi ». Dans **Type de réservation**, choisissez **Journée
+   entière** pour proposer tous les horaires d’un jour en une réservation.
+   Pour un rendez-vous à **Durée fixe**, choisissez sa durée puis la
    **Pause après chaque rendez-vous**. La liste propose aussi des rendez-vous
    de 4 h ou 8 h. Pour saisir par exemple 3 h 15, choisissez **Autre durée…**
    et renseignez les heures et les minutes. **Autre pause…** fonctionne de la
@@ -96,6 +98,20 @@ collaborateur. Chaque calendrier possède ses propres horaires, ses règles et s
 lien. Tous consultent l’agenda du même collaborateur. Une réservation sur l’un
 de ses calendriers occupe donc le même créneau sur les autres. Chaque calendrier
 applique sa propre pause quand il propose les départs entre ces rendez-vous.
+
+### Proposer chaque mercredi et jeudi, avec une pause à midi
+
+Choisissez **Journée entière** dans **Type de réservation**. Dans **Horaires
+hebdomadaires**, cochez **Mercredi** et **Jeudi**, puis décochez les autres
+jours. Saisissez **08 h 00 à 12 h 00** et **13 h 00 à 16 h 00** le mercredi.
+Dans **Réutiliser les horaires d’un jour**, choisissez **Mercredi** et
+appliquez ses horaires aux autres jours ouverts. Enregistrez le calendrier.
+
+Le client choisit une seule date. Sa confirmation couvre les deux plages et
+Dolibarr crée deux rendez-vous Agenda portant la même référence. Le déjeuner
+de 12 h à 13 h reste libre. Un rendez-vous déjà pris pendant le déjeuner
+permet toujours de réserver cette journée. Une occupation qui empiète sur
+le matin ou l’après-midi la rend indisponible.
 
 ### Période de validité facultative
 
@@ -223,7 +239,7 @@ un conflit au lieu d'un second rendez-vous.
   permet pas de regrouper des unités consécutives, et inversement. Le serveur
   vérifie les autorisations actuelles au moment de confirmer.
 
-Par exemple, 08:00–12:00 puis 13:00–17:00 sont deux plages séparées par une
+En mode **Durée fixe**, 08:00–12:00 puis 13:00–17:00 sont deux plages séparées par une
 pause. Pour les réserver ensemble, activer **Autoriser plusieurs plages séparées
 ou plusieurs jours** dans le profil. L'option des créneaux consécutifs seule
 ne suffit pas. Avec le fractionnement autorisé et les disponibilités requises,
@@ -303,6 +319,11 @@ l’ancienne inutilisable. **Supprimer le lien et désactiver le calendrier** re
 la publication et conserve les rendez-vous déjà pris. Pour rouvrir ce calendrier,
 réactivez-le, puis créez un nouveau lien.
 
+Pour retirer définitivement un calendrier de la liste, ouvrez sa fiche et
+cliquez sur **Supprimer ce calendrier** en bas de page. Vérifiez son nom dans
+la confirmation Dolibarr, choisissez **Oui** et validez. Son adresse publique
+cesse de fonctionner. Les rendez-vous existants restent dans l’Agenda.
+
 La page peut être partagée par lien depuis un site ou une signature. Sa
 protection interdit l'affichage dans une iframe. Elle charge ses ressources
 localement et n'appelle pas de service de réservation tiers.
@@ -333,9 +354,18 @@ avec `RANGE` ou certaines formes de `RDATE` non représentables sont refusées
 explicitement. Corriger les données
 concernées dans l'Agenda ou dans le client qui les a créées.
 
+## Langue de la réservation
+
+L’administration utilise la langue du compte Dolibarr. Sur la page publique,
+le client peut choisir **Français**, **English**, **Deutsch** ou **Italiano**.
+Le client reçoit sa confirmation dans la langue choisie et le collaborateur
+dans celle de sa fiche utilisateur, ou dans la langue de la réservation si
+sa fiche laisse ce réglage vide.
+
 ## Ce qui se passe à la confirmation
 
-Le client choisit une date et un créneau, renseigne son nom, son courriel et
+Le client choisit une date et, pour un rendez-vous à durée fixe, un créneau.
+Il renseigne son nom, son courriel et
 éventuellement son téléphone, puis confirme. Les coordonnées sont conservées
 avec le rendez-vous ; cette version ne crée ni ne modifie automatiquement une
 fiche tiers/contact à partir de ces informations.

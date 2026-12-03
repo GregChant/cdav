@@ -91,6 +91,18 @@ class BookingService
 	}
 
 	/**
+	 * Serialize calendar changes and reservations for this collaborator.
+	 * @param int $ownerId Native collaborator identifier
+	 * @return void
+	 */
+	private function lockOwner(int $ownerId): void
+	{
+		$row = $this->db->fetch_object($this->query('SELECT rowid FROM '.MAIN_DB_PREFIX.'user WHERE rowid = '.$ownerId
+			.' AND statut = 1 AND fk_soc IS NULL AND entity IN (0, '.$this->entity.') FOR UPDATE'));
+		if (!$row) throw new BookingException('CDavBookingNotFound', 404);
+	}
+
+	/**
 	 * Load an active native owner with the required Agenda rights.
 	 * @param int $ownerId Owner identifier
 	 * @return \User Owner
@@ -245,9 +257,7 @@ class BookingService
 		if (!$this->db->begin()) throw new BookingException('CDavBookingUnavailable', 503);
 		try {
 			// Serialize both old default-profile callers and explicit profile changes.
-			$lockedOwner = $this->db->fetch_object($this->query('SELECT rowid FROM '.MAIN_DB_PREFIX.'user WHERE rowid = '.((int) $ownerId)
-				.' AND statut = 1 AND fk_soc IS NULL AND entity IN (0, '.$this->entity.') FOR UPDATE'));
-			if (!$lockedOwner) throw new BookingException('CDavBookingNotFound', 404);
+			$this->lockOwner((int) $ownerId);
 			$existing = $profileId === 0 ? null : $this->profileForOwner($ownerId, $profileId);
 			if ($profileId !== null && $profileId > 0 && !$existing) throw new BookingException('CDavBookingNotFound', 404);
 			$label = array_key_exists('label', $metadata) ? $metadata['label'] : ($existing['label'] ?? '');
@@ -358,6 +368,29 @@ class BookingService
 		if (!$profile) throw new BookingException('CDavBookingNotFound', 404);
 		$this->query('UPDATE '.MAIN_DB_PREFIX.'cdav_booking_profile SET enabled = 0, token_hash = NULL, token_ciphertext = NULL WHERE entity = '
 			.$this->entity.' AND fk_user = '.((int) $ownerId).' AND rowid = '.$profile['id']);
+	}
+
+	/**
+	 * Remove one calendar and its technical receipts, preserving its Agenda events.
+	 * @param int $ownerId Native collaborator identifier
+	 * @param int $profileId Explicit calendar identifier
+	 * @return void
+	 */
+	public function deleteProfile(int $ownerId, int $profileId): void
+	{
+		$this->manager($ownerId);
+		if ($profileId <= 0) throw new BookingException('CDavBookingInvalid', 422);
+		if (!$this->db->begin()) throw new BookingException('CDavBookingUnavailable', 503);
+		try {
+			$this->lockOwner($ownerId);
+			$result = $this->query('DELETE FROM '.MAIN_DB_PREFIX.'cdav_booking_profile WHERE rowid = '.$profileId
+				.' AND entity = '.$this->entity.' AND fk_user = '.$ownerId);
+			if ((int) $this->db->affected_rows($result) !== 1) throw new BookingException('CDavBookingNotFound', 404);
+			if (!$this->db->commit()) throw new BookingException('CDavBookingUnavailable', 503);
+		} catch (\Throwable $e) {
+			$this->db->rollback();
+			throw $e;
+		}
 	}
 
 	/**
@@ -500,7 +533,7 @@ class BookingService
 		}
 		$owner = $this->owner($profile['owner_id']);
 		$reader = new BookingCalendarReader($this->db, $owner, $langs);
-		$padding = ($profile['config']['buffer_before'] + $profile['config']['buffer_after']) * 60;
+		$padding = !empty($profile['config']['whole_day']) ? 0 : ($profile['config']['buffer_before'] + $profile['config']['buffer_after']) * 60;
 		// Both appointments reserve their preparation/follow-up time; include
 		// nearby native occupations whose expanded interval reaches this day.
 		$busy = $reader->busy($start - $padding, $end + $padding, $profile['config']['timezone']);
@@ -590,7 +623,7 @@ class BookingService
 		$owner = $this->owner($profile['owner_id']);
 		$reader = new BookingCalendarReader($this->db, $owner, $langs);
 		$zone = new \DateTimeZone($profile['config']['timezone']);
-		$padding = ($profile['config']['buffer_before'] + $profile['config']['buffer_after']) * 60;
+		$padding = !empty($profile['config']['whole_day']) ? 0 : ($profile['config']['buffer_before'] + $profile['config']['buffer_after']) * 60;
 		$days = array();
 		$busy = array();
 		foreach ($selection['starts'] as $start) {
@@ -621,7 +654,7 @@ class BookingService
 	public function reserve($key, $ticket, $start, array $contact)
 	{
 		$result = $this->reserveSelection($key, $ticket, array($start), $contact);
-		unset($result['segments'], $result['duration_minutes']);
+		if (empty($result['whole_day'])) unset($result['segments'], $result['duration_minutes']);
 		return $result;
 	}
 
@@ -714,8 +747,7 @@ class BookingService
 		if (!$this->db->begin()) throw new BookingException('CDavBookingUnavailable', 503);
 		try {
 			// No consistent/snapshot read may precede this native locking read.
-			$locked = $this->db->fetch_object($this->query('SELECT rowid FROM '.MAIN_DB_PREFIX.'user WHERE rowid = '.$initial['owner_id'].' AND statut = 1 AND fk_soc IS NULL AND entity IN (0, '.$this->entity.') FOR UPDATE'));
-			if (!$locked) throw new BookingException('CDavBookingNotFound', 404);
+			$this->lockOwner($initial['owner_id']);
 			$profile = $this->publicProfile($key, true);
 			$this->validateTicket($profile, $ticket, time());
 			$previous = $this->db->fetch_object($this->query('SELECT * FROM '.MAIN_DB_PREFIX.'cdav_booking_request WHERE request_hash = '.$this->quote($requestHash).' FOR UPDATE'));
@@ -768,6 +800,7 @@ class BookingService
 			$this->db->rollback();
 			throw $e;
 		}
+		if (!empty($profile['config']['whole_day'])) $result['whole_day'] = true;
 		if (!$result['replayed']) {
 			// SMTP cannot roll back a committed appointment or create a second one.
 			try {

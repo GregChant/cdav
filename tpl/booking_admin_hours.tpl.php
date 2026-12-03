@@ -14,6 +14,7 @@ foreach ($bookingConfig['weekly'] as $bookingDayRanges) {
 <section class="booking-card booking-hours" id="booking-hours" aria-labelledby="booking-hours-title"
 	data-order-error="<?php echo $bookingText('CDavBookingHoursOrderError') ?>"
 	data-overlap-error="<?php echo $bookingText('CDavBookingHoursOverlapError') ?>">
+	<input type="hidden" name="weekly_days_present" value="1">
 	<h2 id="booking-hours-title"><?php echo $bookingText('CDavBookingWeekly') ?></h2>
 	<dl id="booking-hours-summary" hidden data-incomplete="<?php echo $bookingText('CDavBookingHoursIncomplete') ?>"></dl>
 	<details id="booking-hours-editor" open>
@@ -27,7 +28,7 @@ foreach ($bookingConfig['weekly'] as $bookingDayRanges) {
 			?>
 			<div class="booking-hours-day" data-day="<?php echo $bookingDay ?>" data-periods="<?php echo count($bookingDayRanges) ?>">
 				<label class="booking-hours-label" for="booking-day-<?php echo $bookingDay ?>">
-					<input type="checkbox" id="booking-day-<?php echo $bookingDay ?>" hidden <?php echo $bookingDayRanges ? 'checked' : '' ?>
+					<input type="checkbox" name="open_days[]" id="booking-day-<?php echo $bookingDay ?>" value="<?php echo $bookingDay ?>" <?php echo $bookingDayRanges ? 'checked' : '' ?>
 						aria-label="<?php echo $bookingText('CDavBookingHoursDayOpen', $bookingDayName) ?>">
 					<?php echo dol_escape_htmltag($bookingDayName) ?>
 				</label>
@@ -35,12 +36,14 @@ foreach ($bookingConfig['weekly'] as $bookingDayRanges) {
 					<span class="booking-hours-closed" hidden><?php echo $bookingText('CDavBookingHoursClosed') ?></span>
 					<?php for ($bookingRange = 0; $bookingRange < $bookingRangeLimit; $bookingRange++) {
 						$bookingTimeId = 'weekly_'.$bookingDay.'_'.$bookingRange;
-						$bookingEndTime = $bookingDayRanges[$bookingRange][1] ?? '';
+						$bookingDefaultPeriod = !$bookingDayRanges && $bookingRange === 0 ? array('09:00', '17:00') : array('', '');
+						$bookingStartTime = $bookingDayRanges[$bookingRange][0] ?? $bookingDefaultPeriod[0];
+						$bookingEndTime = $bookingDayRanges[$bookingRange][1] ?? $bookingDefaultPeriod[1];
 						?>
 						<div class="booking-hours-range">
 							<input type="time" step="60" name="<?php echo $bookingTimeId ?>_start" id="<?php echo $bookingTimeId ?>_start"
 								aria-label="<?php echo $bookingText('CDavBookingHoursStart', $bookingDayName, $bookingRange + 1) ?>"
-								value="<?php echo dol_escape_htmltag($bookingDayRanges[$bookingRange][0] ?? '') ?>">
+								value="<?php echo dol_escape_htmltag($bookingStartTime) ?>">
 							<span aria-hidden="true">–</span>
 							<input type="time" step="60" name="<?php echo $bookingTimeId ?>_end" id="<?php echo $bookingTimeId ?>_end"
 								aria-label="<?php echo $bookingText('CDavBookingHoursEnd', $bookingDayName, $bookingRange + 1) ?>"
@@ -70,6 +73,8 @@ foreach ($bookingConfig['weekly'] as $bookingDayRanges) {
 			<span role="status" id="booking-hours-copy-status" data-copied="<?php echo $bookingText('CDavBookingHoursCopied') ?>"></span>
 		</details>
 	</details>
-	<p id="booking-hours-feedback" role="status" data-too-short="<?php echo $bookingText('CDavBookingWeeklyTooShort', '{minutes}') ?>"
+	<p id="booking-hours-feedback" role="status" data-too-short="<?php echo $bookingText('CDavBookingWeeklyTooShort', '{duration}') ?>"
+		data-minutes="<?php echo $bookingText('CDavBookingMinutePreset', '{m}') ?>" data-hours="<?php echo $bookingText('CDavBookingHourPreset', '{h}') ?>"
+		data-hours-minutes="<?php echo $bookingText('CDavBookingHourMinutesPreset', '{h}', '{m}') ?>"
 		data-closed="<?php echo $bookingText('CDavBookingHoursWeekClosed') ?>"><?php echo dol_escape_htmltag($bookingHoursFeedback ?? '') ?></p>
 </section>

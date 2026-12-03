@@ -408,6 +408,61 @@ try {
 	multiLiveCheck((int) multiLiveRow('SELECT COUNT(*) AS nb FROM '.MAIN_DB_PREFIX.'actioncomm WHERE fk_user_action = '.$ownerId)->nb === $before + 1,
 		'The losing concurrent group must create no partial event');
 	$proof['checks'][] = 'two independent HTTP workers wait on owner lock; losing group leaves no event';
+
+	$workday = $day->modify('+2 weeks')->modify('next Wednesday');
+	$hours = array(array('08:00', '12:00'), array('13:00', '16:00'));
+	$whole = $service->saveProfile($ownerId, array_replace($config, array('whole_day' => true, 'duration' => 480,
+		'weekly' => array(3 => $hours, 4 => $hours))), true, 0, array('label' => 'Whole working day'));
+	$dayKey = $service->rotateToken($ownerId, $whole['id']);
+	$meal = new ActionComm($db);
+	$meal->type_code = 'AC_RDV';
+	$meal->label = $prefix.' lunch';
+	$meal->datep = $workday->setTime(12, 0)->getTimestamp();
+	$meal->datef = $workday->setTime(13, 0)->getTimestamp();
+	$meal->userownerid = $ownerId;
+	$meal->userassigned = array($ownerId => array('id' => $ownerId, 'transparency' => 1));
+	$meal->transparency = 1;
+	$meal->percentage = -1;
+	multiLiveCheck($meal->create($owner) > 0, 'Cannot create the native lunch appointment');
+	$dayForm = multiLiveForm($dayKey, $workday->format('Y-m-d'));
+	$expected = array(array('start' => $workday->setTime(8, 0)->getTimestamp(), 'end' => $meal->datep),
+		array('start' => $meal->datef, 'end' => $workday->setTime(16, 0)->getTimestamp()));
+	multiLiveCheck(count($dayForm['slots']) === 1 && $dayForm['slots'][0]['segments'] === $expected
+		&& $dayForm['slots'][0]['duration_minutes'] === 420, 'One Wednesday includes both working periods around the existing lunch');
+	$fields = multiLiveFields($dayForm, array(), array('start' => $expected[0]['start']));
+	unset($fields['selection']);
+	$meal->datef += 600;
+	multiLiveCheck($meal->update($owner) > 0 && multiLiveHttp($fields, $dayForm['cookie'], true)['status'] === 409,
+		'Occupying part of the afternoon prevents the full reservation');
+	$meal->datef -= 600;
+	multiLiveCheck($meal->update($owner) > 0, 'Cannot release the afternoon');
+	$dayReceipt = multiLiveHttp($fields, $dayForm['cookie'], true);
+	multiLiveCheck($dayReceipt['status'] === 201 && $dayReceipt['json']['whole_day'] === true
+		&& $dayReceipt['json']['segments'] === $expected && $dayReceipt['json']['duration_minutes'] === 420,
+		'Choosing just the date reserves seven working hours in a single request');
+	$again = multiLiveHttp($fields, $dayForm['cookie'], true);
+	multiLiveCheck($again['status'] === 200 && $again['json']['reference'] === $dayReceipt['json']['reference']
+		&& $again['json']['segments'] === $expected, 'A repeated whole-day request returns the same segments and reference');
+	$members = multiLiveQuery('SELECT m.fk_actioncomm FROM '.MAIN_DB_PREFIX.'cdav_booking_request_event m INNER JOIN '
+		.MAIN_DB_PREFIX.'cdav_booking_request r ON r.request_hash=m.request_hash WHERE r.fk_profile='.$whole['id'].' ORDER BY m.segment_no');
+	$dayEventIds = array();
+	while ($row = $db->fetch_object($members)) $dayEventIds[] = (int) $row->fk_actioncomm;
+	multiLiveCheck(count($dayEventIds) === 2, 'Replaying creates exactly two native events in total');
+	try {
+		$service->deleteProfile((int) $admin->id, $whole['id']);
+		throw new RuntimeException('Deleting a calendar using another owner must fail');
+	} catch (\Dolibarr\CDav\BookingException $e) {
+		multiLiveCheck($e->getCode() === 404, 'Deleting another owner’s calendar requires its actual owner scope');
+	}
+	$service->deleteProfile($ownerId, $whole['id']);
+	multiLiveCheck(!$service->profileForOwner($ownerId, $whole['id']) && $service->publicProfile($key)['owner_id'] === $ownerId
+		&& multiLiveHttp($fields, $dayForm['cookie'], true)['status'] === 404, 'Deletion closes only that public link and its open form');
+	foreach ($dayEventIds as $index => $eventId) {
+		$event = new ActionComm($db);
+		multiLiveCheck($event->fetch($eventId) > 0 && (int) $event->datep === $expected[$index]['start']
+			&& (int) $event->datef === $expected[$index]['end'], 'Native appointments survive calendar deletion with their original times');
+	}
+	$proof['checks'][] = 'whole Wednesday with lunch, late conflict, native appointments, replay and calendar deletion';
 } catch (Throwable $exception) {
 	$failure = $exception;
 } finally {

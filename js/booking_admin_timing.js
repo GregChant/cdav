@@ -45,8 +45,8 @@
 			const parts = document.getElementById(input.id + '-parts');
 			const hours = document.getElementById(input.id + '-hours');
 			const minutes = document.getElementById(input.id + '-minutes');
-			const minTotal = Number(input.min);
-			const maxTotal = Number(input.max);
+			const minTotal = Number(input.dataset.min);
+			const maxTotal = Number(input.dataset.max);
 
 			function writeMinutes(value) {
 				input.value = value;
@@ -116,6 +116,13 @@
 			automatic.dispatchEvent(new Event('change', {bubbles: true}));
 			document.getElementById('buffer_after-preset').focus();
 		});
+		const format = document.getElementById('whole_day');
+		const fixedSettings = document.getElementById('booking-fixed-settings');
+		function updateFormat() {
+			fixedSettings.disabled = format.value === '1';
+		}
+		format.addEventListener('change', updateFormat);
+		updateFormat();
 		updateMode();
 	}
 

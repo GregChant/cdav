@@ -39,6 +39,9 @@
 	display: flex;
 	align-items: center;
 }
+.booking-hours-day:has(.booking-hours-label input:not(:checked)) .booking-hours-range {
+	display: none;
+}
 .booking-hours-label {
 	gap: .55rem;
 	width: fit-content;

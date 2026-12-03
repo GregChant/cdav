@@ -3,6 +3,7 @@
 /** Management and editing of the selected collaborator's booking calendars. */
 if (!defined('DOL_DOCUMENT_ROOT')) exit;
 
+$bookingFormats = array(0 => $langs->transnoentitiesnoconv('CDavBookingFixedLength'), 1 => $langs->transnoentitiesnoconv('CDavBookingWholeDayFormat'));
 $bookingOwnerUrl = dol_escape_htmltag($bookingPage).'?owner_id='.(int) $bookingOwnerId;
 ?>
 <div class="booking-admin">
@@ -49,7 +50,13 @@ $bookingOwnerUrl = dol_escape_htmltag($bookingPage).'?owner_id='.(int) $bookingO
 		</details>
 		<?php } ?>
 	</aside>
-	<?php if (!$bookingProfileLoadFailed) { ?>
+	<?php if (!$bookingProfileLoadFailed && $bookingConfirmDelete && $bookingProfile) { ?>
+	<div class="booking-editor">
+		<?php echo $form->formconfirm($bookingOwnerUrl.'&amp;profile_id='.(int) $bookingProfileId,
+			$bookingText('CDavBookingDeleteProfile'), $bookingText('CDavBookingDeleteConfirm',
+				$bookingProfile['label'] ?: $langs->transnoentitiesnoconv('CDavBookingDefaultProfile')), 'confirm_delete_profile', '', 'no', 0); ?>
+	</div>
+	<?php } elseif (!$bookingProfileLoadFailed) { ?>
 	<div class="booking-editor">
 		<?php if ($bookingProfile) require __DIR__.'/booking_admin_share.tpl.php'; ?>
 		<form method="post" id="booking-profile" action="<?php echo dol_escape_htmltag($bookingPage) ?>">
@@ -72,7 +79,14 @@ $bookingOwnerUrl = dol_escape_htmltag($bookingPage).'?owner_id='.(int) $bookingO
 						<label for="timezone"><?php echo $bookingText('CDavBookingTimezone') ?></label>
 						<?php echo Form::selectarray('timezone', $bookingTimezoneOptions, $bookingConfig['timezone'], 0, 0, 0, 'required', 0, 0, 0, '', 'booking-timezone', 0) ?>
 					</div>
-					<?php require __DIR__.'/booking_admin_timing.tpl.php'; ?>
+					<div class="booking-field booking-wide">
+						<label for="whole_day"><?php echo $bookingText('CDavBookingFormat') ?></label>
+						<?php echo Form::selectarray('whole_day', $bookingFormats, (int) !empty($bookingConfig['whole_day']), 0, 0, 0, '', 0, 0, 0, '', '', 0); ?>
+						<small class="booking-hint booking-day-help"><?php echo $bookingText('CDavBookingWholeDayHelp') ?></small>
+					</div>
+					<fieldset class="booking-fields booking-wide booking-fixed-only" id="booking-fixed-settings" aria-label="<?php echo $bookingText('CDavBookingFixedLength') ?>">
+						<?php require __DIR__.'/booking_admin_timing.tpl.php'; ?>
+					</fieldset>
 				</div>
 			</section>
 			<?php require __DIR__.'/booking_admin_hours.tpl.php'; ?>
@@ -85,6 +99,9 @@ $bookingOwnerUrl = dol_escape_htmltag($bookingPage).'?owner_id='.(int) $bookingO
 				<button class="button button-save" type="submit"><?php echo $bookingText($bookingProfile ? 'CDavBookingSaveProfile' : 'CDavBookingCreateCalendar') ?></button>
 			</div>
 		</form>
+		<?php if ($bookingProfile) { ?>
+		<div class="tabsAction"><a id="booking-delete-profile" class="butActionDelete" href="<?php echo $bookingOwnerUrl ?>&amp;profile_id=<?php echo (int) $bookingProfileId ?>&amp;confirm_delete=1"><?php echo $bookingText('CDavBookingDeleteProfile') ?></a></div>
+		<?php } ?>
 	</div>
 	<?php } ?>
 </div>

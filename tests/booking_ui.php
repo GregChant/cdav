@@ -37,8 +37,28 @@ function bookingUiAssert($condition, $message)
 	if (!$condition) throw new RuntimeException($message);
 }
 
+require_once dirname(__DIR__).'/lib/cdav_booking_languages.lib.php';
+
+// Dolibarr falls back to English for missing strings. Check the module catalogues
+// directly so a missing translation or substitution cannot pass a rendered-page test.
+$catalogues = array();
+foreach (CDAV_BOOKING_LANGUAGES as $language) {
+	$catalogue = array();
+	foreach (file(dirname(__DIR__).'/langs/'.$language.'/cdav.lang', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+		if (str_starts_with($line, '#')) continue;
+		list($key, $value) = explode('=', $line, 2);
+		bookingUiAssert(!isset($catalogue[$key]) && trim($value) !== '' && mb_check_encoding($value, 'UTF-8'), 'Invalid translation '.$language.' '.$key);
+		preg_match_all('/%(?:[0-9]+\$)?[sdiuf]/', $value, $matches);
+		$catalogue[$key] = $matches[0];
+	}
+	ksort($catalogue);
+	$catalogues[$language] = $catalogue;
+}
+foreach ($catalogues as $language => $catalogue) {
+	bookingUiAssert($catalogue === $catalogues['en_US'], 'Missing key or inconsistent placeholders in '.$language);
+}
 $renderCount = 0;
-foreach (array('fr_FR', 'en_US') as $language) {
+foreach (CDAV_BOOKING_LANGUAGES as $languageCode => $language) {
 	$langs = new Translate($root, $conf);
 	$langs->setDefaultLang($language);
 	// Load native and module strings without bootstrapping a database session.
@@ -60,6 +80,7 @@ foreach (array('fr_FR', 'en_US') as $language) {
 		'branding-full', 'branding-no-images', 'branding-no-contacts', 'branding-hostile', 'branding-hidden', 'branding-malformed', 'branding-large-photo', 'branding-oversized-photo',
 		'branding-favicon-square', 'branding-favicon-missing', 'branding-favicon-malformed', 'branding-favicon-hostile', 'branding-favicon-data',
 		'profile-label-hostile', 'profile-label-malformed', 'profile-label-hidden', 'confirmed-email-warning',
+		'whole-day', 'whole-day-one-period', 'whole-day-closed', 'whole-day-malformed', 'whole-day-confirmed', 'whole-day-replay',
 		'validity-unlimited', 'validity-empty', 'validity-day', 'validity-week', 'validity-from', 'validity-until',
 		'validity-invalid', 'validity-malformed', 'validity-past', 'validity-later-than-horizon', 'validity-controller-max', 'multi-validity-outside') as $scenario) {
 		$bookingProfile = array('label' => 'Consultation atelier', 'thirdparty_id' => 42, 'project_id' => 81,
@@ -84,6 +105,21 @@ foreach (array('fr_FR', 'en_US') as $language) {
 		$bookingSelectionDuration = 0;
 		$bookingSelectionValid = false;
 		$bookingIdentity = null;
+		if (str_starts_with($scenario, 'whole-day')) {
+			$bookingProfile['config']['whole_day'] = true;
+			$bookingProfile['config']['duration'] = 480;
+			$bookingProfile['config']['allow_split'] = true;
+			$morning = (new DateTimeImmutable($bookingDate.' 08:00', new DateTimeZone('Europe/Zurich')))->getTimestamp();
+			$daySchedule = array(array('start' => $morning, 'end' => $morning + 4 * 3600));
+			if ($scenario !== 'whole-day-one-period') $daySchedule[] = array('start' => $morning + 5 * 3600, 'end' => $morning + 9 * 3600);
+			$daySlot = array('start' => $morning, 'end' => end($daySchedule)['end'], 'segments' => $daySchedule);
+			$bookingSlots = $scenario === 'whole-day-closed' ? array() : array($daySlot);
+			$bookingCalendar['days'] = array($bookingDate => empty($bookingSlots) ? 0 : 1);
+			if ($scenario === 'whole-day-malformed') $bookingSlots[0]['segments'][1]['start'] = 'PRIVATE-SENTINEL';
+			if (in_array($scenario, array('whole-day-confirmed', 'whole-day-replay'), true)) {
+				$bookingResult = $daySlot + array('reference' => 'public-ref', 'whole_day' => true, 'duration_minutes' => 480, 'replayed' => $scenario === 'whole-day-replay');
+			}
+		}
 		if ($scenario === 'profile-label-hostile') $bookingProfile['label'] = '</p><script>alert(1)</script>';
 		if ($scenario === 'profile-label-malformed') $bookingProfile['label'] = array('PRIVATE-SENTINEL');
 		if ($scenario === 'profile-label-hidden') $bookingProfile = null;
@@ -326,6 +362,13 @@ foreach (array('fr_FR', 'en_US') as $language) {
 			'An email failure after booking displays one generic warning without another reservation form');
 		bookingUiAssert($xpath->query('//*[@onfocus or @onclick or @onmouseover or @onerror]')->length === 0, 'Input must not create executable attributes');
 		bookingUiAssert($xpath->query('//h1')->length === 1, 'The public page must have one main heading');
+		bookingUiAssert($xpath->query('/html[@lang="'.$languageCode.'"]')->length === 1, 'The public document declares the active language');
+		foreach (CDAV_BOOKING_LANGUAGES as $code => $nativeLocale) {
+			$link = $xpath->query('//nav[@class="language"]/a[@lang="'.$code.'" and @hreflang="'.$code.'"]');
+			bookingUiAssert($link->length === 1 && $link->item(0)->hasAttribute('aria-current') === ($code === $languageCode), 'Each supported language has a direct switch');
+			parse_str(parse_url($link->item(0)->getAttribute('href'), PHP_URL_QUERY), $languageQuery);
+			bookingUiAssert($languageQuery['lang'] === $code && $languageQuery['key'] === $bookingKey && $languageQuery['date'] === $bookingDate, 'Language switches retain the selected date and public booking context');
+		}
 		bookingUiAssert(strpos($html, 'CDavBooking') === false, 'All public booking labels must be translated');
 		bookingUiAssert($xpath->query('//form[@method="get"]//input[@name="action" or @name="token"]')->length === 0,
 			'Read-only selection forms use no native mutation action and expose no CSRF token in URLs');
@@ -427,11 +470,11 @@ foreach (array('fr_FR', 'en_US') as $language) {
 					&& $query['month'] === $bookingCalendar['month'], 'Day selection preserves the publication key, language and displayed month');
 				bookingUiAssert(is_int($bookingCalendar['days'][$query['date']] ?? null) && $bookingCalendar['days'][$query['date']] > 0,
 					'Only dates with real integer availability become links');
-				bookingUiAssert(strpos($dayLink->getAttribute('aria-label'), $langs->transnoentitiesnoconv('CDavBookingSlotCount', $bookingCalendar['days'][$query['date']])) !== false,
+				bookingUiAssert(strpos($dayLink->getAttribute('aria-label'), $langs->transnoentitiesnoconv($bookingWholeDay ? 'CDavBookingWholeDayAvailable' : 'CDavBookingSlotCount', $bookingCalendar['days'][$query['date']])) !== false,
 					'Each available date announces its slot count');
 			}
 			$selected = $xpath->query('//*[contains(concat(" ",normalize-space(@class)," ")," calendar-day ") and contains(concat(" ",normalize-space(@class)," ")," selected ")]');
-			bookingUiAssert($selected->length === 1 && strpos($selected->item(0)->getAttribute('aria-label'), $langs->trans('CDavBookingSelectedDay')) !== false,
+			bookingUiAssert($selected->length === 1 && strpos($selected->item(0)->getAttribute('aria-label'), $langs->transnoentitiesnoconv('CDavBookingSelectedDay')) !== false,
 				'The selected date has a visible state and an accessible selected-day label');
 		}
 		if (in_array($scenario, array('slots', 'error'), true)) {
@@ -552,6 +595,31 @@ foreach (array('fr_FR', 'en_US') as $language) {
 			bookingUiAssert($xpath->query('//input[@type="checkbox"] | //input[@name="selection"] | //*[@id="booking-selection"]')->length === 0,
 				'A forged basket cannot enable multi-selection on another profile');
 			bookingUiAssert($xpath->query('//form[@method="post"]')->length === 1, 'The original single-slot confirmation remains available');
+		}
+		if (str_starts_with($scenario, 'whole-day')) {
+			$offersDay = !in_array($scenario, array('whole-day-closed', 'whole-day-malformed'), true);
+			$showForm = $offersDay && $bookingResult === null;
+			bookingUiAssert($xpath->query('//form[@method="post"]')->length === (int) $showForm, 'Only an available day offers a contact form');
+			bookingUiAssert($xpath->query('//input[@type="radio" or @type="checkbox" or @name="selection"]')->length === 0, 'A day needs no extra slot selection');
+			bookingUiAssert(strpos($html, '480 '.$langs->transnoentitiesnoconv('CDavBookingMinutes')) === false, 'The stored base duration is hidden for a whole day');
+			$periodId = $bookingResult === null ? 'booking-day-segments' : 'booking-confirmation-segments';
+			$times = $xpath->query('//ol[@id="'.$periodId.'"]/li/time');
+			bookingUiAssert($times->length === ($offersDay ? count($daySchedule) * 2 : 0), 'All actual working periods appear in the booking and receipt');
+			if ($offersDay) {
+				foreach ($daySchedule as $index => $period) foreach (array('start', 'end') as $boundary => $key) {
+					$expected = (new DateTimeImmutable('@'.$period[$key]))->setTimezone($bookingTimezone);
+					$time = $times->item(2 * $index + $boundary);
+					bookingUiAssert($time->textContent === $expected->format('H:i') && $time->getAttribute('datetime') === $expected->format(DateTimeInterface::ATOM), 'Period times match actual local boundaries');
+				}
+				$breaks = $xpath->query('//ol[@id="'.$periodId.'"]/li/span');
+				bookingUiAssert($breaks->length === count($daySchedule) - 1, 'A break appears only between working periods');
+				if ($breaks->length) bookingUiAssert($breaks->item(0)->textContent === $langs->transnoentitiesnoconv('CDavBookingWholeDayBreak', '12:00', '13:00'), 'The lunch break is visibly free');
+			}
+			if ($showForm) {
+				$startField = $xpath->query('//form[@method="post"]/input[@name="start" and @type="hidden"]');
+				bookingUiAssert($startField->length === 1 && $startField->item(0)->getAttribute('value') === (string) $morning, 'One POST selects all periods using the first start');
+				bookingUiAssert($xpath->query('//form[@method="post"]/input[@name="lang"]')->item(0)->getAttribute('value') === $languageCode, 'The booking POST retains the selected language');
+			}
 		}
 		if ($scenario === 'multi-contiguous') {
 			bookingUiAssert($xpath->query('//input[@name="add[]" and @checked]')->length === 2, 'Selected current-day units stay checked without being disabled');

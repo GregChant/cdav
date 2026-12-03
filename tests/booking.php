@@ -6,7 +6,7 @@ if (PHP_SAPI !== 'cli') {
 	exit;
 }
 
-/** Booking business regressions A01–A16; no database or HTTP server required. */
+/** Booking business regressions A01–A17; no database or HTTP server required. */
 date_default_timezone_set('Europe/Zurich');
 error_reporting(E_ALL);
 $root = getenv('DOLIBARR_ROOT') ?: dirname(__DIR__, 3).'/core/dolibarr-23.0.4/htdocs';
@@ -602,6 +602,84 @@ bookingCheck(bookingHours($dstAutomaticSlots) === array('00:00', '01:15', '03:30
 	&& BookingAvailability::availableSelection($dstCycle, array(), array_column($dstAutomaticSlots, 'start'), $dstSunday)['segments'] === $dstAutomaticSlots,
 	'A16: automatic spacing keeps the full elapsed break across a forward clock change');
 fwrite(STDOUT, "[OK] A16 automatic appointment spacing, breaks, busy events, confirmation, DST and legacy manual profiles\n");
+
+$splitWeek = array(1 => array(array('09:00', '12:00'), array('13:00', '17:00')), 2 => array(array('10:00', '12:15')));
+$timed = BookingAvailability::validateConfig(array('duration' => 480, 'step' => 47, 'buffer_before' => 60, 'buffer_after' => 90,
+	'allow_contiguous' => true, 'allow_split' => true, 'notice' => 0, 'weekly' => $splitWeek));
+$wholeDay = BookingAvailability::validateConfig($timed + array('whole_day' => true));
+bookingCheck(!array_key_exists('whole_day', $timed)
+	&& $timed === BookingAvailability::validateConfig(array_replace($wholeDay, array('whole_day' => false)))
+	&& $wholeDay === BookingAvailability::validateConfig($wholeDay),
+	'A17: returning to timed mode restores the exact canonical settings including custom intervals, margins and multi-selection');
+foreach (array(1, '1', null, array()) as $badFlag) {
+	bookingThrows(static function () use ($badFlag) {
+		BookingAvailability::validateConfig(array('whole_day' => $badFlag));
+	}, 'A17: a whole-day profile explicitly opts in with a boolean');
+}
+$morning = array('start' => bookingStamp('2026-11-02 09:00'), 'end' => bookingStamp('2026-11-02 12:00'));
+$afternoon = array('start' => bookingStamp('2026-11-02 13:00'), 'end' => bookingStamp('2026-11-02 17:00'));
+$daySlot = array('start' => $morning['start'], 'end' => $afternoon['end'], 'segments' => array($morning, $afternoon), 'duration_minutes' => 420);
+$starts = array($morning['start']);
+$dayPlan = array('starts' => $starts, 'segments' => $daySlot['segments'], 'duration_minutes' => 420);
+$freeBreaks = array(array($morning['start'] - 600, $morning['start']), array($morning['end'], $afternoon['start']),
+	array($afternoon['end'], $afternoon['end'] + 60));
+bookingCheck(BookingAvailability::hasWeeklySlot($wholeDay) && !BookingAvailability::hasWeeklySlot($timed)
+	&& BookingAvailability::slots($wholeDay, $freeBreaks, $start, $end, $now) === array($daySlot)
+	&& BookingAvailability::planSelection($wholeDay, $starts) === $dayPlan
+	&& BookingAvailability::availableSelection($wholeDay, $freeBreaks, $starts, $now) === $dayPlan,
+	'A17: one day choice confirms all seven working hours while keeping lunch, adjacent occupations and dormant margins separate');
+$disabledModes = array_replace($wholeDay, array('allow_contiguous' => false, 'allow_split' => false, 'automatic_spacing' => true));
+bookingCheck(BookingAvailability::availableSelection($disabledModes, array(), $starts, $now) === $dayPlan,
+	'A17: whole working days need neither group permission and remain independent of the automatic interval');
+$tuesday = bookingStamp('2026-11-03 10:00');
+$upcoming = BookingAvailability::slots($wholeDay, array(), $start, bookingStamp('2026-11-05 00:00'), $now);
+bookingCheck(count($upcoming) === 2 && $upcoming[0] === $daySlot && $upcoming[1]['start'] === $tuesday
+	&& $upcoming[1]['duration_minutes'] === 135 && count($upcoming[1]['segments']) === 1,
+	'A17: each open weekday has its own working duration and closed days offer nothing');
+foreach (array(array($afternoon['start']), array($morning['start'] + 60), array(bookingStamp('2026-11-04 09:00')),
+	array($morning['start'], $tuesday), array($morning['start'], $afternoon['start'])) as $wrongDay) {
+	bookingThrows(static function () use ($wholeDay, $wrongDay) {
+		BookingAvailability::planSelection($wholeDay, $wrongDay);
+	}, 'A17: the one day must be identified by its first opening, even when both multi-selection modes are on');
+}
+foreach (array($morning, $afternoon) as $period) {
+	$occupied = array(array($period['end'] - 60, $period['end']));
+	bookingCheck(BookingAvailability::slots($wholeDay, $occupied, $start, $end, $now) === array(), 'A17: an overlap anywhere withdraws the whole day');
+	bookingThrows(static function () use ($wholeDay, $occupied, $starts, $now) {
+		BookingAvailability::availableSelection($wholeDay, $occupied, $starts, $now);
+	}, 'A17: a last-minute conflict in either period prevents the complete booking');
+}
+foreach (array(array($wholeDay, $start, $end, $morning['start'] + 1),
+	array(array_replace($wholeDay, array('notice' => 1)), $start, $end, $morning['start']),
+	array(array_replace($wholeDay, array('horizon' => 1)), $start, $end, bookingStamp('2026-11-01 16:59')),
+	array(array_replace($wholeDay, array('valid_from' => '2026-11-03')), $start, $end, $now),
+	array(array_replace($wholeDay, array('valid_until' => '2026-11-01')), $start, $end, $now)) as $limits) {
+	list($limitedDay, $from, $until, $clockNow) = $limits;
+	bookingCheck(BookingAvailability::slots($limitedDay, array(), $from, $until, $clockNow) === array(), 'A17: booking bounds never allow a partial day');
+	bookingThrows(static function () use ($limitedDay, $starts, $clockNow) {
+		BookingAvailability::availableSelection($limitedDay, array(), $starts, $clockNow);
+	}, 'A17: the same notice, horizon and validity limits are applied at confirmation');
+}
+bookingCheck(BookingAvailability::slots($wholeDay, array(), $morning['start'] + 1, $end, $now) === array()
+	&& BookingAvailability::slots($wholeDay, array(), $start, $afternoon['end'] - 1, $now) === array(),
+	'A17: clipping the requested range by one second at either end cannot yield a partial choice');
+foreach (array('2026-03-29' => 23, '2026-10-25' => 25) as $date => $dayHours) {
+	$from = bookingStamp($date.' 00:00');
+	$until = $from + $dayHours * 3600;
+	$continuousDay = array_replace($wholeDay, array('weekly' => array(7 => array(array('00:00', '12:00'), array('12:00', '24:00')))));
+	$actual = BookingAvailability::slots($continuousDay, array(), $from, $until, $from);
+	bookingCheck(count($actual) === 1 && $actual[0]['segments'] === array(array('start' => $from, 'end' => $until))
+		&& $actual[0]['duration_minutes'] === $dayHours * 60
+		&& BookingAvailability::availableSelection($continuousDay, array(), array($from), $from)['duration_minutes'] === $dayHours * 60,
+		'A17: adjacent hours form one period ending at midnight, with the full elapsed duration on clock-change days');
+	$ambiguousDay = array_replace($wholeDay, array('weekly' => array(7 => array(array('00:00', '01:00'), array('02:30', '05:00')))));
+	bookingCheck(BookingAvailability::slots($ambiguousDay, array(), $from, $until, $from) === array(),
+		'A17: an ambiguous or nonexistent endpoint invalidates all periods of the day');
+	bookingThrows(static function () use ($ambiguousDay, $from) {
+		BookingAvailability::planSelection($ambiguousDay, array($from));
+	}, 'A17: an incomplete clock-change day cannot be submitted or replayed as a valid day');
+}
+fwrite(STDOUT, "[OK] A17 whole working days, exact event segments, protected boundaries, confirmation and DST\n");
 
 if (getenv('CDAV_BOOKING_BENCHMARK') === '1') {
 	$load = array();

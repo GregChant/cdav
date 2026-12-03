@@ -118,6 +118,13 @@ native public-field visibility preferences. Reactivate CDav once after updating
 to install the technical group-receipt mapping table; profiles and publication
 keys are preserved.
 
+Version 6.7.0 lets customers book a whole working day in one reservation.
+A calendar open from 09:00 to 12:00 and 13:00 to 17:00 creates two Agenda
+appointments totalling seven hours and leaves lunch free. Calendar managers
+can delete a booking calendar to retire its public link while keeping existing
+appointments in Dolibarr. The module interface, public booking page and
+confirmation emails are available in English, French, German and Italian.
+
 Version 6.6.0 simplifies booking calendar setup. Choose the appointment length
 and the break between appointments to calculate start times automatically.
 The weekly overview groups days with the same hours, and hours can be copied

@@ -35,6 +35,17 @@
 	grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
 	gap: .9rem 1.2rem;
 }
+#booking-fixed-settings {
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+#booking-profile:has(#whole_day option[value="1"]:checked) .booking-fixed-only,
+#booking-profile:has(#whole_day option[value="1"]:checked) #booking-hours:has(.booking-hours-label input:checked) #booking-hours-feedback,
+#booking-profile:not(:has(#whole_day option[value="1"]:checked)) .booking-day-help {
+	display: none;
+}
 .booking-field {
 	display: flex;
 	flex-direction: column;
@@ -71,10 +82,10 @@
 	max-width: 100%;
 	box-sizing: border-box;
 }
-.booking-admin input[type=number] {
+.booking-admin input[type=number], #booking-fixed-settings input[inputmode=numeric] {
 	width: 6rem;
 }
-.booking-admin .booking-time-parts input {
+#booking-fixed-settings .booking-time-parts input[inputmode=numeric] {
 	width: 4.25rem;
 }
 .booking-time-parts label {

@@ -35,18 +35,14 @@ foreach (array(
 	<div class="booking-input-unit">
 		<select id="<?php echo $field ?>-preset" hidden aria-controls="<?php echo $field ?>-parts"
 			data-custom="<?php echo $bookingText($field === 'duration' ? 'CDavBookingOtherDuration' : 'CDavBookingOtherPause') ?>"></select>
-		<input type="number" required name="<?php echo $field ?>" id="<?php echo $field ?>" min="<?php echo $spec[2] ?>" max="<?php echo $spec[3] ?>"
+		<!-- The server validates fixed lengths; an unfinished length must allow switching to a whole day without JavaScript. -->
+		<input type="text" inputmode="numeric" name="<?php echo $field ?>" id="<?php echo $field ?>" data-min="<?php echo $spec[2] ?>" data-max="<?php echo $spec[3] ?>"
 			list="<?php echo $field ?>-options" value="<?php echo dol_escape_htmltag($spec[1]) ?>" aria-describedby="<?php echo $field ?>-unit">
 		<span id="<?php echo $field ?>-unit"><?php echo $bookingText('CDavBookingMinutes') ?></span>
 		<datalist id="<?php echo $field ?>-options">
 		<?php foreach ($spec[4] as $minutes) {
-			$label = $minutes === 0 ? $bookingText('CDavBookingNoPause') : $bookingText('CDavBookingMinutePreset', $minutes);
-			if ($minutes >= 60) {
-				$label = $minutes % 60 === 0 ? $bookingText('CDavBookingHourPreset', intdiv($minutes, 60))
-					: $bookingText('CDavBookingHourMinutesPreset', intdiv($minutes, 60), $minutes % 60);
-			}
+			$label = $minutes === 0 ? $bookingText('CDavBookingNoPause') : dol_escape_htmltag($bookingLengthLabel($minutes));
 			if ($field === 'duration' && $minutes === 240) $label = $bookingText('CDavBookingHalfDay');
-			if ($field === 'duration' && $minutes === 480) $label = $bookingText('CDavBookingFullDay');
 			?>
 			<option value="<?php echo $minutes ?>" label="<?php echo $label ?>"><?php echo $label ?></option>
 		<?php } ?>

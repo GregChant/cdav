@@ -11,6 +11,7 @@
 		const disclosure = editor.querySelector('#booking-hours-editor');
 		const overview = editor.querySelector('#booking-hours-summary');
 		const form = editor.closest('form');
+		const format = form.elements.whole_day;
 		const days = Array.from(editor.querySelectorAll('.booking-hours-day'), row => ({
 			id: row.dataset.day,
 			label: row.querySelector('.booking-hours-label').textContent.trim(),
@@ -80,7 +81,7 @@
 			let message = '';
 			if (!openDays.length) {
 				message = feedback.dataset.closed;
-			} else {
+			} else if (format.value !== '1') {
 				const {duration, buffer_after: pause, step, buffer_before: preparation, automatic_spacing: mode} = form.elements;
 				const automatic = mode.value === '1';
 				const settings = automatic ? [duration, pause] : [duration, pause, step, preparation];
@@ -88,7 +89,10 @@
 					const required = automatic ? Number(duration.value) : Math.ceil(Number(preparation.value) / Number(step.value))
 						* Number(step.value) + Number(duration.value) + Number(pause.value);
 					if (Math.max(...openDays.map(longestOpening)) < required) {
-						message = feedback.dataset.tooShort.replace('{minutes}', String(required));
+						const minutes = required % 60;
+						const template = required < 60 ? feedback.dataset.minutes : (minutes ? feedback.dataset.hoursMinutes : feedback.dataset.hours);
+						const length = template.replace('{h}', String(Math.floor(required / 60))).replace('{m}', String(minutes));
+						message = feedback.dataset.tooShort.replace('{duration}', length);
 					}
 				}
 			}
@@ -134,12 +138,9 @@
 		}
 
 		for (const day of days) {
-			day.toggle.hidden = false;
 			day.toggle.addEventListener('change', () => {
 				if (day.toggle.checked && !day.count) {
 					day.count = 1;
-					day.ranges[0].start.value = '09:00';
-					day.ranges[0].end.value = '17:00';
 				}
 				updateDay(day);
 				updateSources();
@@ -196,7 +197,11 @@
 		updateSources();
 		editor.querySelector('[data-hours-help]').hidden = false;
 		disclosure.addEventListener('toggle', showOverview);
-		disclosure.open = Boolean(feedback.textContent) || days.some(day => day.toggle.checked && !periodsValid(day));
+		format.addEventListener('change', () => {
+			if (format.value === '1') disclosure.open = true;
+			updateFeedback();
+		});
+		disclosure.open = format.value === '1' || Boolean(feedback.textContent) || days.some(day => day.toggle.checked && !periodsValid(day));
 		showOverview();
 	}
 

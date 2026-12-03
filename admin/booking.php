@@ -67,6 +67,7 @@ $bookingPostedConfig = null;
 $bookingPostedMetadata = null;
 $bookingPostedNotice = null;
 $bookingSaveErrorKey = '';
+$bookingConfirmDelete = GETPOSTINT('confirm_delete', 1) === 1 && $bookingProfileId > 0;
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 	try {
@@ -92,7 +93,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 					|| (int) $bookingRawLink > 2147483647) throw new InvalidArgumentException('Invalid booking business link');
 				$bookingPostedMetadata[$bookingMetadataField] = (int) $bookingRawLink;
 			}
-			$bookingPostedConfig = array('automatic_spacing' => GETPOSTINT('automatic_spacing') === 1,
+			$bookingPostedConfig = array('whole_day' => GETPOSTINT('whole_day') === 1, 'automatic_spacing' => GETPOSTINT('automatic_spacing') === 1,
 				'timezone' => GETPOST('timezone', 'alphanohtml'),
 				'horizon_unit' => GETPOSTISSET('horizon_unit') ? GETPOST('horizon_unit', 'aZ09') : 'days', 'weekly' => array());
 			foreach (array('valid_from', 'valid_until') as $bookingValidityField) {
@@ -105,14 +106,35 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 				$bookingValue = GETPOST($bookingSetting, 'alphanohtml');
 				$bookingPostedConfig[$bookingSetting] = is_string($bookingValue) ? $bookingValue : '';
 			}
+			if ($bookingPostedConfig['whole_day']) {
+				// The whole-day editor hides fixed-length settings. Keep them for a later switch back.
+				$previousConfig = $bookingProfileId === 0 ? null : ($bookingService->profileForOwner($bookingOwnerId, $bookingProfileId)['config'] ?? null);
+				$fixedConfig = $previousConfig ?? \Dolibarr\CDav\BookingAvailability::validateConfig(array('automatic_spacing' => true));
+				foreach (array('automatic_spacing', 'duration', 'step', 'buffer_before', 'buffer_after', 'allow_contiguous', 'allow_split') as $field) {
+					$bookingPostedConfig[$field] = $fixedConfig[$field] ?? false;
+				}
+			}
+			// Forms from earlier versions expressed open days through non-empty hours.
+			$openDays = null;
+			if (isset($_POST['weekly_days_present'])) {
+				$openDays = $_POST['open_days'] ?? array();
+				if (!is_array($openDays) || count($openDays) > 7) throw new InvalidArgumentException('Invalid booking weekly hours');
+				foreach ($openDays as $day) {
+					if (!is_string($day) || !preg_match('/^[1-7]$/D', $day)) throw new InvalidArgumentException('Invalid booking weekly hours');
+				}
+			}
 			for ($bookingDay = 1; $bookingDay <= 7; $bookingDay++) {
 				$bookingPostedConfig['weekly'][$bookingDay] = array();
+				if ($openDays !== null && !in_array((string) $bookingDay, $openDays, true)) continue;
 				for ($bookingRange = 0; $bookingRange < 4; $bookingRange++) {
 					$bookingStart = trim(GETPOST('weekly_'.$bookingDay.'_'.$bookingRange.'_start', 'alphanohtml'));
 					$bookingEnd = trim(GETPOST('weekly_'.$bookingDay.'_'.$bookingRange.'_end', 'alphanohtml'));
 					if ($bookingStart !== '' || $bookingEnd !== '') {
 						$bookingPostedConfig['weekly'][$bookingDay][] = array($bookingStart, $bookingEnd === '00:00' ? '24:00' : $bookingEnd);
 					}
+				}
+				if ($openDays !== null && !$bookingPostedConfig['weekly'][$bookingDay]) {
+					$bookingPostedConfig['weekly'][$bookingDay][] = array('', '');
 				}
 			}
 			try {
@@ -151,6 +173,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 		} elseif ($action === 'disable_profile') {
 			$bookingService->disableProfile($bookingOwnerId, $bookingProfileId);
 			setEventMessages($langs->trans('CDavBookingRevoked'), null, 'mesgs');
+		} elseif ($action === 'confirm_delete_profile') {
+			if (GETPOST('confirm', 'alpha', 2) === 'yes') {
+				$bookingService->deleteProfile($bookingOwnerId, (int) $bookingProfileId);
+				$bookingProfileId = null;
+				setEventMessages($langs->trans('CDavBookingDeleted'), null, 'mesgs');
+			}
 		} else {
 			throw new InvalidArgumentException('Unsupported booking administration action');
 		}
@@ -254,11 +282,17 @@ if (!empty($bookingProfile['project_id']) && $bookingCanReadProjects) {
 	if ($bookingCurrentProjectUnavailable && $bookingProjectId === (int) $bookingProfile['project_id']) $bookingProjectId = 0;
 }
 
+$bookingLengthLabel = static function (int $minutes) use ($langs): string {
+	if ($minutes < 60) return $langs->transnoentitiesnoconv('CDavBookingMinutePreset', $minutes);
+	$hours = intdiv($minutes, 60);
+	return $minutes % 60 ? $langs->transnoentitiesnoconv('CDavBookingHourMinutesPreset', $hours, $minutes % 60)
+		: $langs->transnoentitiesnoconv('CDavBookingHourPreset', $hours);
+};
 $bookingHoursFeedback = '';
 try {
 	if ($bookingSaveErrorKey === '' && !\Dolibarr\CDav\BookingAvailability::hasWeeklySlot($bookingConfig)) {
 		$bookingHoursFeedback = array_filter($bookingConfig['weekly'])
-			? $langs->transnoentitiesnoconv('CDavBookingWeeklyTooShort', \Dolibarr\CDav\BookingAvailability::minimumWeeklyRangeMinutes($bookingConfig))
+			? $langs->transnoentitiesnoconv('CDavBookingWeeklyTooShort', $bookingLengthLabel(\Dolibarr\CDav\BookingAvailability::minimumWeeklyRangeMinutes($bookingConfig)))
 			: $langs->transnoentitiesnoconv('CDavBookingHoursWeekClosed');
 	}
 } catch (InvalidArgumentException $bookingException) {

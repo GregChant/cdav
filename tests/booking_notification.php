@@ -86,6 +86,24 @@ foreach ($messages as $message) {
 notificationCheck($langs->defaultlang === 'fr_FR', 'N02: preparing another recipient language does not mutate the public page language');
 fwrite(STDOUT, "[OK] N02 localized native text, multiline address and every real booked period\n");
 
+$dayProfile = $profile;
+$dayProfile['config']['whole_day'] = true;
+$morning = (new DateTimeImmutable('2026-03-30 08:00', new DateTimeZone('Europe/Zurich')))->getTimestamp();
+$dayPeriods = array(array('start' => $morning, 'end' => $morning + 4 * 3600), array('start' => $morning + 5 * 3600, 'end' => $morning + 9 * 3600));
+$langs->setDefaultLang('it_IT');
+$owner->lang = 'de_CH';
+$dayMessages = $notification->messages($dayProfile, $contact, array('segments' => $dayPeriods, 'duration_minutes' => 480), $reference, $owner);
+notificationCheck($dayMessages['customer']['language'] === 'it_IT' && str_contains($dayMessages['customer']['subject'], 'Conferma')
+	&& str_contains($dayMessages['customer']['body'], 'pause tra le fasce restano libere'), 'An Italian visitor receives the whole-day confirmation in Italian');
+notificationCheck($dayMessages['owner']['language'] === 'de_CH' && str_contains($dayMessages['owner']['subject'], 'Terminbestätigung')
+	&& str_contains($dayMessages['owner']['body'], 'Pausen dazwischen bleiben frei'), 'The collaborator’s Swiss German locale resolves to the German module messages');
+foreach ($dayMessages as $message) {
+	notificationCheck(str_contains($message['body'], "08:00 +02:00 – 2026-03-30 12:00 +02:00\n2026-03-30 13:00 +02:00 – 2026-03-30 17:00 +02:00"),
+		'The whole-day email lists the two actual working periods separately and leaves lunch free');
+}
+$langs->setDefaultLang('fr_FR');
+fwrite(STDOUT, "[OK] Italian and German whole-day emails preserve the actual booked periods\n");
+
 $owner->lang = '';
 $inherited = $notification->messages($profile, $contact, $selection, $reference, $owner);
 notificationCheck($inherited['owner']['language'] === 'fr_FR', 'N03: an unset collaborator language inherits the active page language');

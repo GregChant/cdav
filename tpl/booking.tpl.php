@@ -5,11 +5,14 @@ if (!defined('DOL_DOCUMENT_ROOT')) {
 	exit;
 }
 require_once dirname(__DIR__).'/class/CDavBookingAvailability.php';
+require_once dirname(__DIR__).'/lib/cdav_booking_languages.lib.php';
 $bookingConfig = $bookingProfile['config'] ?? array();
 $bookingKey = is_string($bookingKey ?? null) ? $bookingKey : '';
 $bookingDate = is_string($bookingDate ?? null) ? $bookingDate : '';
 $bookingTimezone = new DateTimeZone($bookingConfig['timezone'] ?? 'UTC');
-$bookingLanguage = substr((string) ($langs->defaultlang ?? 'en_US'), 0, 2) === 'fr' ? 'fr' : 'en';
+$bookingLanguage = substr((string) ($langs->defaultlang ?? 'en_US'), 0, 2);
+if (!isset(CDAV_BOOKING_LANGUAGES[$bookingLanguage])) $bookingLanguage = 'en';
+$bookingLanguageNames = array('fr' => 'Français', 'en' => 'English', 'de' => 'Deutsch', 'it' => 'Italiano');
 $bookingProfileLabel = !empty($bookingProfile) && is_string($bookingProfile['label'] ?? null) ? mb_substr($bookingProfile['label'], 0, 120) : '';
 $bookingValues = is_array($bookingValues ?? null) ? $bookingValues : array();
 foreach (array('name', 'email', 'phone', 'subject', 'address') as $bookingValueName) {
@@ -61,7 +64,8 @@ if (!empty($bookingProfile) && is_array($bookingIdentity ?? null)) {
 }
 $bookingAllowsContiguous = ($bookingConfig['allow_contiguous'] ?? false) === true;
 $bookingAllowsSplit = ($bookingConfig['allow_split'] ?? false) === true;
-$bookingMultiple = $bookingAllowsContiguous || $bookingAllowsSplit;
+$bookingWholeDay = ($bookingConfig['whole_day'] ?? false) === true;
+$bookingMultiple = !$bookingWholeDay && ($bookingAllowsContiguous || $bookingAllowsSplit);
 $bookingSelectionLimit = \Dolibarr\CDav\BookingAvailability::MAX_SELECTION_SLOTS;
 $bookingSelectionInputValid = is_array($bookingSelection ?? array());
 $bookingSelectionInput = $bookingSelectionInputValid && $bookingMultiple ? $bookingSelection ?? array() : array();
@@ -93,16 +97,24 @@ foreach (array_slice($bookingSelectionSegmentInput, 0, $bookingSelectionLimit) a
 $bookingSelectionDuration = is_int($bookingSelectionDuration ?? null) && $bookingSelectionDuration > 0 ? $bookingSelectionDuration : 0;
 $bookingSelectionValid = $bookingMultiple && ($bookingSelectionValid ?? false) === true && $bookingSelectionInputValid
 	&& count($bookingSelection) > 0 && count($bookingSelectionSegments) > 0 && $bookingSelectionDuration > 0;
-$bookingConfirmationSegments = null;
-if (is_array($bookingResult ?? null) && array_key_exists('segments', $bookingResult)) {
-	$bookingConfirmationSegments = array();
-	foreach (array_slice(is_array($bookingResult['segments']) ? $bookingResult['segments'] : array(), 0, $bookingSelectionLimit) as $bookingSegment) {
+$bookingWholeDayReceipt = ($bookingResult['whole_day'] ?? false) === true && isset($bookingResult['segments']);
+$bookingPeriodSource = !empty($bookingResult) ? ($bookingResult['segments'] ?? null) : ($bookingWholeDay ? ($bookingSlots[0]['segments'] ?? null) : null);
+$bookingDisplaySegments = array();
+if (is_array($bookingPeriodSource)) {
+	foreach (array_slice($bookingPeriodSource, 0, $bookingSelectionLimit) as $bookingSegment) {
 		if (is_array($bookingSegment) && is_int($bookingSegment['start'] ?? null) && is_int($bookingSegment['end'] ?? null)
 			&& preg_match('/^[0-9]{10}$/D', (string) $bookingSegment['start']) && preg_match('/^[0-9]{10}$/D', (string) $bookingSegment['end'])
 			&& $bookingSegment['end'] > $bookingSegment['start']) {
-			$bookingConfirmationSegments[] = $bookingSegment;
+			$bookingDisplaySegments[] = $bookingSegment;
 		}
 	}
+}
+$bookingConfirmationSegments = isset($bookingResult['segments']) ? $bookingDisplaySegments : null;
+if ($bookingWholeDay && empty($bookingResult) && !empty($bookingSlots)
+	&& (count($bookingSlots) !== 1 || !$bookingDisplaySegments || count($bookingDisplaySegments) !== count($bookingPeriodSource)
+		|| $bookingDisplaySegments[0]['start'] !== ($bookingSlots[0]['start'] ?? null)
+		|| end($bookingDisplaySegments)['end'] !== ($bookingSlots[0]['end'] ?? null))) {
+	$bookingSlots = array();
 }
 $bookingToday = (new DateTimeImmutable('now', $bookingTimezone))->format('Y-m-d');
 $bookingValidity = array();
@@ -188,7 +200,7 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 		.error { background: #fff2f1; border-color: #9a2824; }
 		.success { background: #eef8ef; border-color: #347140; }
 		.muted { color: #455566; font-size: .94rem; }
-		.language { display: flex; gap: 1rem; justify-content: flex-end; }
+		.language { display: flex; flex-wrap: wrap; gap: .4rem 1rem; justify-content: flex-end; }
 		.company-header { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; margin: 1rem 0; }
 		.company-header img { width: 10rem; height: 4rem; object-fit: contain; object-position: left center; }
 		.company-header strong { font-size: 1.15rem; overflow-wrap: anywhere; }
@@ -225,6 +237,8 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 		dt { font-weight: 650; }
 		dd { margin: 0; overflow-wrap: anywhere; }
 		.booking-address-value { white-space: pre-line; }
+		.whole-day-hours { padding-left: 1.5rem; margin: .4rem 0; }
+		.whole-day-hours .muted { display: block; margin: .35rem 0; }
 		:focus-visible { outline: 3px solid #b45f00; outline-offset: 3px; }
 		@media (max-width: 38rem) {
 			main { margin: 0; padding: 1rem; border-radius: 0; border: 0; }
@@ -237,8 +251,9 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 <body>
 <main>
 	<nav class="language" aria-label="<?php print dol_escape_htmltag($langs->trans('Language')); ?>">
-		<a lang="fr" href="?key=<?php print rawurlencode($bookingKey); ?>&amp;lang=fr&amp;date=<?php print rawurlencode($bookingDate); ?><?php if ($bookingCalendarMonth) print '&amp;month='.$bookingCalendarMonth->format('Y-m'); ?><?php print $bookingSelectionQuery; ?>">Français</a>
-		<a lang="en" href="?key=<?php print rawurlencode($bookingKey); ?>&amp;lang=en&amp;date=<?php print rawurlencode($bookingDate); ?><?php if ($bookingCalendarMonth) print '&amp;month='.$bookingCalendarMonth->format('Y-m'); ?><?php print $bookingSelectionQuery; ?>">English</a>
+		<?php foreach ($bookingLanguageNames as $code => $nativeName) { ?>
+		<a lang="<?php print $code; ?>" hreflang="<?php print $code; ?>" <?php if ($code === $bookingLanguage) print 'aria-current="true"'; ?> href="?key=<?php print rawurlencode($bookingKey); ?>&amp;lang=<?php print $code; ?>&amp;date=<?php print rawurlencode($bookingDate); ?><?php if ($bookingCalendarMonth) print '&amp;month='.$bookingCalendarMonth->format('Y-m'); ?><?php print $bookingSelectionQuery; ?>"><?php print $nativeName; ?></a>
+		<?php } ?>
 	</nav>
 	<?php if ($bookingPublicIdentity !== null && ($bookingPublicIdentity['company_name'] !== '' || $bookingPublicIdentity['company_logo'] !== '')) { ?>
 	<header class="company-header" id="booking-company">
@@ -272,17 +287,19 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 	<?php } ?>
 	<?php if (!empty($bookingResult)) { ?>
 		<section class="notice success" role="status" aria-labelledby="booking-confirmation">
-			<h2 id="booking-confirmation"><?php print dol_escape_htmltag($langs->trans('CDavBookingConfirmation')); ?></h2>
+			<h2 id="booking-confirmation"><?php print dol_escape_htmltag($langs->trans($bookingWholeDayReceipt ? 'CDavBookingWholeDayConfirmed' : 'CDavBookingConfirmation')); ?></h2>
 			<?php if (($bookingResult['notification_warning'] ?? false) === true) { ?><p class="notice" id="booking-email-warning" role="status"><?php print dol_escape_htmltag($langs->trans('CDavBookingEmailWarning')); ?></p><?php } ?>
 			<dl>
 				<dt><?php print dol_escape_htmltag($langs->trans('CDavBookingReference')); ?></dt>
 				<dd><?php print dol_escape_htmltag((string) $bookingResult['reference']); ?></dd>
 				<dt><?php print dol_escape_htmltag($langs->trans('CDavBookingDate')); ?></dt>
-				<dd><?php if ($bookingConfirmationSegments !== null) { ?>
+				<dd><?php if ($bookingWholeDayReceipt && $bookingDisplaySegments) {
+					require __DIR__.'/booking_whole_day.tpl.php';
+					} elseif ($bookingConfirmationSegments !== null) { ?>
 					<ol id="booking-confirmation-segments">
-					<?php foreach ($bookingConfirmationSegments as $bookingSegment) { ?>
+						<?php foreach ($bookingConfirmationSegments as $bookingSegment) { ?>
 						<li><time datetime="<?php print dol_escape_htmltag((new DateTimeImmutable('@'.$bookingSegment['start']))->setTimezone($bookingTimezone)->format(DateTimeInterface::ATOM)); ?>"><?php print dol_escape_htmltag((new DateTimeImmutable('@'.$bookingSegment['start']))->setTimezone($bookingTimezone)->format('Y-m-d H:i')); ?></time> – <?php print dol_escape_htmltag((new DateTimeImmutable('@'.$bookingSegment['end']))->setTimezone($bookingTimezone)->format('Y-m-d H:i')); ?></li>
-					<?php } ?>
+						<?php } ?>
 					</ol>
 					<?php } else { ?><time datetime="<?php print dol_escape_htmltag((new DateTimeImmutable('@'.((int) $bookingResult['start'])))->setTimezone($bookingTimezone)->format(DateTimeInterface::ATOM)); ?>"><?php print dol_escape_htmltag((new DateTimeImmutable('@'.((int) $bookingResult['start'])))->setTimezone($bookingTimezone)->format('Y-m-d H:i')); ?></time> – <?php print dol_escape_htmltag((new DateTimeImmutable('@'.((int) $bookingResult['end'])))->setTimezone($bookingTimezone)->format('H:i')); ?><?php } ?></dd>
 				<dt><?php print dol_escape_htmltag($langs->trans('CDavBookingTimezone')); ?></dt>
@@ -300,7 +317,11 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 			<p><a class="booking-again" id="booking-again" href="?key=<?php print rawurlencode($bookingKey); ?>&amp;lang=<?php print rawurlencode($bookingLanguage); ?>&amp;date=<?php print (new DateTimeImmutable('@'.((int) $bookingResult['start'])))->setTimezone($bookingTimezone)->format('Y-m-d'); ?>"><?php print dol_escape_htmltag($langs->trans('CDavBookingBookAgain')); ?></a></p>
 		</section>
 	<?php } elseif (!empty($bookingProfile)) { ?>
-		<p><?php print dol_escape_htmltag($langs->trans($bookingMultiple ? 'CDavBookingUnitDuration' : 'CDavBookingDuration')); ?> : <?php print (int) $bookingConfig['duration']; ?> <?php print dol_escape_htmltag($langs->trans('CDavBookingMinutes')); ?>.<br>
+		<p><?php if ($bookingWholeDay) {
+			print dol_escape_htmltag($langs->trans('CDavBookingWholeDayDescription'));
+		   } else {
+			   print dol_escape_htmltag($langs->trans($bookingMultiple ? 'CDavBookingUnitDuration' : 'CDavBookingDuration')).' : '.((int) $bookingConfig['duration']).' '.dol_escape_htmltag($langs->trans('CDavBookingMinutes')).'.';
+		   } ?><br>
 		<?php print dol_escape_htmltag($langs->trans('CDavBookingTimezone')); ?> : <strong><?php print dol_escape_htmltag($bookingTimezone->getName()); ?></strong>.</p>
 		<?php if ($bookingValidity) { ?>
 		<p class="notice" id="booking-validity"><?php
@@ -336,13 +357,14 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 				foreach ($bookingCalendarDays as $bookingCalendarDay => $bookingCalendarCount) {
 					$bookingCalendarDayDate = new DateTimeImmutable($bookingCalendarDay, $bookingTimezone);
 					$bookingCalendarDayLabel = $bookingCalendarDayDate->format('j').' '.$langs->trans('Month'.$bookingCalendarDayDate->format('m')).' '.$bookingCalendarDayDate->format('Y');
-					$bookingCalendarDayLabel .= ' : '.($bookingCalendarCount > 0 ? $langs->trans('CDavBookingSlotCount', $bookingCalendarCount) : $langs->trans('CDavBookingUnavailableDay'));
+					$bookingDayAvailabilityKey = $bookingCalendarCount === 0 ? 'CDavBookingUnavailableDay' : ($bookingWholeDay ? 'CDavBookingWholeDayAvailable' : 'CDavBookingSlotCount');
+					$bookingCalendarDayLabel .= ' : '.$langs->trans($bookingDayAvailabilityKey, $bookingCalendarCount);
 					if ($bookingCalendarDay === $bookingDate) $bookingCalendarDayLabel .= ' ; '.$langs->trans('CDavBookingSelectedDay');
 					?>
 					<td>
 						<?php if ($bookingCalendarCount > 0) { ?>
 						<a class="calendar-day<?php if ($bookingCalendarDay === $bookingDate) print ' selected'; ?>" href="?key=<?php print rawurlencode($bookingKey); ?>&amp;lang=<?php print rawurlencode($bookingLanguage); ?>&amp;month=<?php print $bookingCalendarMonth->format('Y-m'); ?>&amp;date=<?php print $bookingCalendarDay; ?><?php print $bookingSelectionQuery; ?>#booking-times" aria-label="<?php print dol_escape_htmltag($bookingCalendarDayLabel); ?>"<?php if ($bookingCalendarDay === $bookingToday) print ' aria-current="date"'; ?>>
-							<span><?php print (int) $bookingCalendarDayDate->format('j'); ?></span><small class="calendar-count" aria-hidden="true">✓ <?php print $bookingCalendarCount; ?></small>
+							<span><?php print (int) $bookingCalendarDayDate->format('j'); ?></span><small class="calendar-count" aria-hidden="true">✓ <?php if (!$bookingWholeDay) print $bookingCalendarCount; ?></small>
 						</a>
 						<?php } else { ?>
 						<button type="button" disabled class="calendar-day unavailable<?php if ($bookingCalendarDay === $bookingDate) print ' selected'; ?>" aria-label="<?php print dol_escape_htmltag($bookingCalendarDayLabel); ?>"<?php if ($bookingCalendarDay === $bookingToday) print ' aria-current="date"'; ?>><?php print (int) $bookingCalendarDayDate->format('j'); ?><small class="calendar-count" aria-hidden="true">—</small></button>
@@ -361,7 +383,7 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 				?>
 				</tbody>
 			</table>
-			<div class="calendar-legend"><span><span class="calendar-symbol" aria-hidden="true">✓</span><?php print dol_escape_htmltag($langs->trans('CDavBookingAvailableDay')); ?></span><span><span class="calendar-symbol unavailable" aria-hidden="true">—</span><?php print dol_escape_htmltag($langs->trans('CDavBookingUnavailableDay')); ?></span></div>
+			<div class="calendar-legend"><span><span class="calendar-symbol" aria-hidden="true">✓</span><?php print dol_escape_htmltag($langs->trans($bookingWholeDay ? 'CDavBookingWholeDayAvailable' : 'CDavBookingAvailableDay')); ?></span><span><span class="calendar-symbol unavailable" aria-hidden="true">—</span><?php print dol_escape_htmltag($langs->trans('CDavBookingUnavailableDay')); ?></span></div>
 			<?php if ($bookingDate !== '') { ?><p class="muted"><?php print dol_escape_htmltag($langs->trans('CDavBookingSelectedDay').' : '.$bookingDate); ?></p><?php } ?>
 			<?php if (array_sum($bookingCalendarDays) === 0) { ?><p class="notice"><?php print dol_escape_htmltag($langs->trans('CDavBookingNoMonthSlots')); ?></p><?php } ?>
 		</section>
@@ -372,7 +394,7 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 			<?php if ($bookingSelectionCsv !== '') { ?><input type="hidden" name="selection" value="<?php print dol_escape_htmltag($bookingSelectionCsv); ?>"><?php } ?>
 			<label for="booking-date"><?php print dol_escape_htmltag($langs->trans('CDavBookingDate')); ?></label>
 			<input type="date" id="booking-date" name="date" required min="<?php print dol_escape_htmltag($bookingFirstDate); ?>" max="<?php print dol_escape_htmltag($bookingLastDate); ?>" value="<?php print dol_escape_htmltag($bookingDate); ?>"<?php if (!$bookingDateWindowOpen) print ' disabled aria-describedby="booking-validity-empty"'; ?>>
-			<button type="submit"<?php if (!$bookingDateWindowOpen) print ' disabled'; ?>><?php print dol_escape_htmltag($langs->trans('CDavBookingShowSlots')); ?></button>
+			<button type="submit"<?php if (!$bookingDateWindowOpen) print ' disabled'; ?>><?php print dol_escape_htmltag($langs->trans($bookingWholeDay ? 'CDavBookingWholeDayShow' : 'CDavBookingShowSlots')); ?></button>
 		</form>
 		<?php if ($bookingMultiple) { ?>
 		<p class="notice"><?php print dol_escape_htmltag($langs->trans($bookingAllowsContiguous && $bookingAllowsSplit ? 'CDavBookingSelectionModesBoth' : ($bookingAllowsContiguous ? 'CDavBookingSelectionModesContiguous' : 'CDavBookingSelectionModesSplit'))); ?></p>
@@ -432,7 +454,13 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 			<input type="hidden" name="request" value="<?php print dol_escape_htmltag($bookingRequest); ?>">
 			<input type="hidden" name="lang" value="<?php print dol_escape_htmltag($bookingLanguage); ?>">
 			<input type="hidden" name="date" value="<?php print dol_escape_htmltag($bookingDate); ?>">
-			<?php if ($bookingMultiple) { ?><input type="hidden" name="selection" value="<?php print dol_escape_htmltag($bookingSelectionCsv); ?>"><?php } else { ?>
+			<?php if ($bookingWholeDay) { ?>
+			<input type="hidden" name="start" value="<?php print $bookingDisplaySegments[0]['start']; ?>">
+			<section id="booking-times" aria-labelledby="booking-day-heading" tabindex="-1">
+				<h2 id="booking-day-heading"><?php print dol_escape_htmltag($langs->trans('CDavBookingWholeDayHours')); ?></h2>
+				<?php require __DIR__.'/booking_whole_day.tpl.php'; ?>
+			</section>
+			<?php } elseif ($bookingMultiple) { ?><input type="hidden" name="selection" value="<?php print dol_escape_htmltag($bookingSelectionCsv); ?>"><?php } else { ?>
 			<fieldset id="booking-times">
 				<legend><?php print dol_escape_htmltag($langs->trans('CDavBookingSlot')); ?></legend>
 				<div class="slots">
@@ -452,11 +480,11 @@ $bookingWeekdays = array('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 			<div class="field"><label for="booking-address"><?php print dol_escape_htmltag($langs->trans('CDavBookingClientAddress')); ?></label><textarea id="booking-address" name="address" rows="3" autocomplete="street-address" maxlength="128" required aria-describedby="booking-address-help<?php if (!empty($bookingError)) print ' booking-error'; ?>"><?php print dol_escape_htmltag($bookingValues['address'] ?? '', 0, 1); ?></textarea><p class="muted" id="booking-address-help"><?php print dol_escape_htmltag($langs->trans('CDavBookingClientAddressHelp')); ?></p></div>
 			<div hidden aria-hidden="true"><label for="booking-website">Website</label><input type="text" id="booking-website" name="website" tabindex="-1" autocomplete="off" value=""></div>
 			<p class="muted"><?php print dol_escape_htmltag($langs->trans('CDavBookingPrivacy')); ?></p>
-			<button type="submit"><?php print dol_escape_htmltag($langs->trans($bookingMultiple && count($bookingSelection) > 1 ? 'CDavBookingSubmitSelection' : 'CDavBookingSubmit')); ?></button>
+			<button type="submit"><?php print dol_escape_htmltag($langs->trans($bookingWholeDay ? 'CDavBookingWholeDaySubmit' : ($bookingMultiple && count($bookingSelection) > 1 ? 'CDavBookingSubmitSelection' : 'CDavBookingSubmit'))); ?></button>
 		</form>
 		<?php } ?>
 		<?php if (empty($bookingSlots)) { ?>
-			<p class="notice" role="status"><?php print dol_escape_htmltag($langs->trans('CDavBookingNoSlots')); ?></p>
+			<p class="notice" role="status"><?php print dol_escape_htmltag($langs->trans($bookingWholeDay ? 'CDavBookingWholeDayUnavailable' : 'CDavBookingNoSlots')); ?></p>
 		<?php } ?>
 	<?php } ?>
 </main>

@@ -36,6 +36,10 @@ class BookingAvailability
 			throw new \InvalidArgumentException('Invalid booking horizon unit');
 		}
 		$result = array('timezone' => $timezone, 'horizon_unit' => $horizonUnit);
+		if (array_key_exists('whole_day', $config)) {
+			if (!is_bool($config['whole_day'])) throw new \InvalidArgumentException('Invalid whole-day booking mode');
+			if ($config['whole_day']) $result['whole_day'] = true;
+		}
 		foreach (array('allow_contiguous', 'allow_split') as $permission) {
 			$value = array_key_exists($permission, $config) ? $config[$permission] : false;
 			if (!is_bool($value)) throw new \InvalidArgumentException('Invalid booking selection permission');
@@ -176,6 +180,7 @@ class BookingAvailability
 	public static function minimumWeeklyRangeMinutes(array $config): int
 	{
 		$config = self::validateConfig($config);
+		if (!empty($config['whole_day'])) return 1;
 		if (!empty($config['automatic_spacing'])) return $config['duration'];
 		$firstStart = intdiv($config['buffer_before'] + $config['step'] - 1, $config['step']) * $config['step'];
 		return $firstStart + $config['duration'] + $config['buffer_after'];
@@ -357,6 +362,8 @@ class BookingAvailability
 		if ($validity['end'] !== null) $end = min($end, $validity['end']);
 		if ($start >= $end) return array();
 		$busy = self::mergeIntervals($busy);
+		$wholeDay = !empty($config['whole_day']);
+		$applyMargins = $applyMargins && !$wholeDay;
 		$duration = $segmentDuration ?? $config['duration'] * 60;
 		$before = $applyMargins ? $config['buffer_before'] * 60 : 0;
 		$after = $applyMargins ? $config['buffer_after'] * 60 : 0;
@@ -368,19 +375,23 @@ class BookingAvailability
 		foreach ($busy as $index => $interval) {
 			$busy[$index] = array($interval[0] - $before, $interval[1] + $after);
 		}
-		$day = (new DateTimeImmutable('@'.$start))->setTimezone($zone)->setTime(0, 0);
+		$nextDay = (new DateTimeImmutable('@'.$start))->setTimezone($zone)->setTime(0, 0);
 		$slots = array();
-		while ($day->getTimestamp() < $end) {
-			$offsets = array();
-			foreach ($zone->getTransitions($day->getTimestamp() - 86400, $day->getTimestamp() + 2 * 86400) ?: array() as $transition) {
-				$offsets[(int) $transition['offset']] = (int) $transition['offset'];
+		while ($nextDay->getTimestamp() < $end) {
+			$day = $nextDay;
+			$nextDay = $day->modify('+1 day')->setTime(0, 0);
+			$offsets = self::dayOffsets($day, $zone);
+			if ($wholeDay) {
+				$slot = self::wholeDaySlot($config, $day, $zone, $offsets);
+				if ($slot === null || $slot['start'] < $start || $slot['end'] > $end) continue;
+				foreach ($slot['segments'] as $segment) {
+					if (self::overlapsBusy($busy, $segment['start'], $segment['end'])) continue 2;
+				}
+				$slots[] = $slot;
+				continue;
 			}
-			if (!$offsets) $offsets[] = $zone->getOffset($day);
 			foreach ($config['weekly'][(int) $day->format('N')] as $range) {
-				$fromMinute = self::timeMinutes($range[0], false);
-				$toMinute = self::timeMinutes($range[1], true);
-				$windowStart = self::localTimestamp($day->format('Y-m-d'), $fromMinute, $zone, $offsets);
-				$windowEnd = self::localTimestamp($day->format('Y-m-d'), $toMinute, $zone, $offsets);
+				list($fromMinute, $toMinute, $windowStart, $windowEnd) = self::workingWindow($range, $day, $zone, $offsets);
 				if ($windowStart === null || $windowEnd === null) continue;
 				// The automatic cycle is elapsed appointment and break time even on a clock change.
 				$elapsedGrid = !empty($config['automatic_spacing']) && $windowEnd - $windowStart !== ($toMinute - $fromMinute) * 60;
@@ -398,20 +409,84 @@ class BookingAvailability
 					$endLocal = (new DateTimeImmutable('@'.$to))->setTimezone($zone);
 					$endMinute = (int) $endLocal->format('H') * 60 + (int) $endLocal->format('i');
 					if (self::localTimestamp($endLocal->format('Y-m-d'), $endMinute, $zone, $offsets) !== $to) continue;
-					$conflict = false;
-					foreach ($busy as $interval) {
-						if ($interval[0] >= $to + $after) break;
-						if ($interval[1] > $from - $before) { $conflict = true; break; }
-					}
-					if (!$conflict) {
+					if (!self::overlapsBusy($busy, $from - $before, $to + $after)) {
 						$slots[] = array('start' => $from, 'end' => $to);
 						if (count($slots) > self::MAX_SLOTS) throw new \RuntimeException('Booking slot limit exceeded');
 					}
 				}
 			}
-			$day = $day->modify('+1 day')->setTime(0, 0);
 		}
 		return $slots;
+	}
+
+	/**
+	 * Offsets to consider when resolving local times around a day boundary.
+	 * @param DateTimeImmutable $day Local day
+	 * @param DateTimeZone $zone Profile timezone
+	 * @return int[] Distinct UTC offsets
+	 */
+	private static function dayOffsets(DateTimeImmutable $day, DateTimeZone $zone): array
+	{
+		$offsets = array();
+		foreach ($zone->getTransitions($day->getTimestamp() - 86400, $day->getTimestamp() + 2 * 86400) ?: array() as $transition) {
+			$offsets[(int) $transition['offset']] = (int) $transition['offset'];
+		}
+		return $offsets ?: array($zone->getOffset($day));
+	}
+
+	/**
+	 * Resolve a configured opening without guessing across a clock change.
+	 * @param string[] $range Normalized pair of local times
+	 * @param DateTimeImmutable $day Local day
+	 * @param DateTimeZone $zone Profile timezone
+	 * @param int[] $offsets Possible UTC offsets
+	 * @return array Local start/end minutes followed by their unique timestamps (or null)
+	 */
+	private static function workingWindow(array $range, DateTimeImmutable $day, DateTimeZone $zone, array $offsets): array
+	{
+		$from = self::timeMinutes($range[0], false);
+		$to = self::timeMinutes($range[1], true);
+		$date = $day->format('Y-m-d');
+		return array($from, $to, self::localTimestamp($date, $from, $zone, $offsets), self::localTimestamp($date, $to, $zone, $offsets));
+	}
+
+	/**
+	 * Get all openings for the day, rejecting the entire choice if any boundary is ambiguous.
+	 * @param array $config Normalized profile
+	 * @param DateTimeImmutable $day Local day
+	 * @param DateTimeZone $zone Profile timezone
+	 * @param int[] $offsets Possible UTC offsets
+	 * @return array|null Whole-day choice including the native event periods and worked duration
+	 */
+	private static function wholeDaySlot(array $config, DateTimeImmutable $day, DateTimeZone $zone, array $offsets): ?array
+	{
+		$segments = array();
+		$seconds = 0;
+		foreach ($config['weekly'][(int) $day->format('N')] as $range) {
+			list(, , $start, $end) = self::workingWindow($range, $day, $zone, $offsets);
+			if ($start === null || $end === null || $start >= $end) return null;
+			$segments[] = array('start' => $start, 'end' => $end);
+			$seconds += $end - $start;
+		}
+		if (!$segments) return null;
+		return array('start' => $segments[0]['start'], 'end' => $segments[count($segments) - 1]['end'],
+			'segments' => $segments, 'duration_minutes' => intdiv($seconds, 60));
+	}
+
+	/**
+	 * Test half-open bounds against ordered occupations.
+	 * @param array $busy Merged occupations with any applicable margins
+	 * @param int $start Candidate start including any preparation
+	 * @param int $end Candidate end including any follow-up
+	 * @return bool Whether the interval is occupied
+	 */
+	private static function overlapsBusy(array $busy, int $start, int $end): bool
+	{
+		foreach ($busy as $interval) {
+			if ($interval[0] >= $end) break;
+			if ($interval[1] > $start) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -437,6 +512,14 @@ class BookingAvailability
 		}
 		sort($starts, SORT_NUMERIC);
 		$zone = new DateTimeZone($config['timezone']);
+		if (!empty($config['whole_day'])) {
+			if (count($starts) !== 1) throw new \InvalidArgumentException('Select exactly one whole working day');
+			$day = (new DateTimeImmutable('@'.$starts[0]))->setTimezone($zone)->setTime(0, 0);
+			if (strlen($day->format('Y')) !== 4) throw new \InvalidArgumentException('Invalid whole-day booking date');
+			$slot = self::wholeDaySlot($config, $day, $zone, self::dayOffsets($day, $zone));
+			if ($slot === null || $slot['start'] !== $starts[0]) throw new \InvalidArgumentException('Invalid whole-day booking start');
+			return array('starts' => $starts, 'segments' => $slot['segments'], 'duration_minutes' => $slot['duration_minutes']);
+		}
 		$days = array();
 		$segments = array();
 		$lastDay = '';
@@ -471,6 +554,13 @@ class BookingAvailability
 	{
 		$config = self::validateConfig($config);
 		$selection = self::planSelection($config, $starts);
+		if (!empty($config['whole_day'])) {
+			$segments = $selection['segments'];
+			if (!self::calculateSlots($config, $busy, $segments[0]['start'], $segments[count($segments) - 1]['end'], $now)) {
+				throw new \OutOfBoundsException('The selected working day is unavailable');
+			}
+			return $selection;
+		}
 		$zone = new DateTimeZone($config['timezone']);
 		$checkedDays = array();
 		foreach ($selection['starts'] as $start) {

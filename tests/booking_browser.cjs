@@ -100,6 +100,113 @@ async function setBookingMinutes(page, field, minutes) {
   await page.locator('input[name=' + field + ']').fill(value);
 }
 
+async function checkWholeDayAdministration(admin, browser) {
+  await follow(admin, () => admin.locator('#booking-calendars a[data-profile-id="0"]').click());
+  const form = admin.locator('#booking-profile');
+  const save = () => follow(admin, () => form.locator('.button-save').click());
+  await form.locator('#profile_label').fill('Intervention sur une journée');
+  await setBookingMinutes(form, 'duration', 480);
+  await save();
+  const id = await form.locator('input[name=profile_id]').inputValue();
+  check(id !== '0' && await form.locator('#whole_day').inputValue() === '0',
+    'Saving an eight-hour appointment retains its fixed duration booking type');
+  await form.locator('#whole_day').selectOption('1');
+  check(await form.locator('#booking-day-3').isVisible() && await form.locator('#duration-preset').isHidden(),
+    'Whole-day mode opens the weekly editor and hides the fixed timing settings');
+  for (let day = 1; day <= 7; day++) {
+    await form.locator('#booking-day-' + day).setChecked(day === 3 || day === 4);
+  }
+  await form.locator('#weekly_3_0_start').fill('08:00');
+  await form.locator('#weekly_3_1_end').fill('16:00');
+  await openSettings(admin, '#booking-copy-hours');
+  await form.locator('#booking-copy-day').selectOption('3');
+  await form.locator('#booking-apply-hours').click();
+  await save();
+  check(await form.locator('#whole_day').inputValue() === '1' && await form.locator('#weekly_4_0_start').inputValue() === '08:00'
+    && await form.locator('#weekly_4_1_end').inputValue() === '16:00' && !(await form.locator('#booking-hours-feedback').innerText()).trim(),
+  'Wednesday and Thursday keep both working periods with no fixed-duration warning');
+  await form.locator('#whole_day').selectOption('0');
+  check(await form.locator('#duration-preset').inputValue() === '480', 'Switching back restores the former fixed appointment length');
+  await form.locator('#whole_day').selectOption('1');
+
+  const basic = await browser.newContext({javaScriptEnabled: false, storageState: await admin.context().storageState()});
+  try {
+    const page = await basic.newPage();
+    await page.goto(admin.url());
+    await page.locator('#whole_day').selectOption('0');
+    await page.locator('#duration').fill('');
+    await page.locator('#whole_day').selectOption('1');
+    const day = page.locator('#booking-day-6');
+    await day.check();
+    await follow(page, () => page.locator('#booking-profile .button-save').click());
+    check(await day.isChecked() && await page.locator('#weekly_6_0_start').inputValue() === '09:00'
+      && await page.locator('#weekly_6_0_end').inputValue() === '17:00', 'A day can be opened with default hours without JavaScript');
+    await day.uncheck();
+    await follow(page, () => page.locator('#booking-profile .button-save').click());
+    check(!await day.isChecked() && await page.locator('#booking-day-3').isChecked(),
+      'Closing one day without JavaScript leaves the other chosen days open');
+  } finally {
+    await basic.close();
+  }
+  await admin.reload();
+  await capture(admin, 'booking-ui-admin-whole-day.png');
+  await follow(admin, () => admin.locator('button[value=rotate_token]').click());
+  const publicUrl = new URL(await admin.locator('#booking_public_link').inputValue());
+  secrets.add(publicUrl.searchParams.get('key'));
+  publicUrl.searchParams.set('format', 'json');
+  // Use a future week outside the other browser scenarios' reservations.
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + 21 + ((3 - date.getUTCDay() + 7) % 7));
+  const wednesday = date.toISOString().slice(0, 10);
+  for (const weekday of [3, 4, 5]) {
+    publicUrl.searchParams.set('date', date.toISOString().slice(0, 10));
+    const response = await admin.request.get(publicUrl.href);
+    const {slots} = await response.json();
+    check(response.status() === 200 && slots.length === (weekday === 5 ? 0 : 1),
+      'The public calendar offers each selected weekday once and keeps Friday closed');
+    if (weekday !== 5) {
+      const [day] = slots;
+      check(day.duration_minutes === 420 && day.segments.length === 2 && day.segments[1].start - day.segments[0].end === 3600,
+        'One booking covers seven hours of intervention and leaves the hour at midday free');
+    }
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+  const client = await admin.context().newPage();
+  try {
+    publicUrl.searchParams.delete('format');
+    publicUrl.searchParams.set('date', wednesday);
+    publicUrl.searchParams.set('month', wednesday.slice(0, 7));
+    publicUrl.searchParams.set('lang', 'fr');
+    await client.goto(publicUrl.href);
+    for (const [language, title] of [['de', 'Termin buchen'], ['it', 'Prenota un appuntamento']]) {
+      await follow(client, () => client.locator('nav.language a[hreflang=' + language + ']').click());
+      const query = new URL(client.url()).searchParams;
+      check(query.get('date') === wednesday && query.get('month') === wednesday.slice(0, 7)
+        && await client.locator('h1').textContent() === title && await client.locator('#booking-date').inputValue() === wednesday,
+        'Switching to ' + language + ' translates the public page and keeps the displayed date and month');
+    }
+  } finally {
+    await client.close();
+  }
+  const links = admin.locator('#booking-calendars a[data-profile-id]');
+  const count = await links.count();
+  for (const confirm of ['no', 'yes']) {
+    await follow(admin, () => admin.locator('#booking-delete-profile').click());
+    const confirmation = admin.locator('form:has([name=action][value=confirm_delete_profile])');
+    await confirmation.locator('select[name=confirm]').selectOption(confirm);
+    await follow(admin, () => confirmation.locator('.confirmvalidatebutton').click());
+    if (confirm === 'no') {
+      check(await form.locator('input[name=profile_id]').inputValue() === id && await links.count() === count,
+        'Cancelling deletion returns to the same saved calendar');
+    }
+  }
+  const next = await form.locator('input[name=profile_id]').inputValue();
+  check(await links.count() === count - 1 && await links.filter({hasText: 'Intervention sur une journée'}).count() === 0
+    && (count === 2 ? next === '0' : next !== id && next !== '0'),
+  'Confirmed deletion removes the selected calendar and opens a remaining calendar or the new calendar form');
+  check((await admin.request.get(publicUrl.href)).status() === 404, 'The deleted calendar’s former public link is no longer available');
+}
+
 async function checkNativeAdministrationError(page, message) {
   // Dolibarr renders a persistent jNotify error with JavaScript enabled and
   // falls back to an inline .error block when that native feature is disabled.
@@ -1014,6 +1121,9 @@ async function checkBranding(page) {
     await capture(phone, 'booking-ui-four-hour-split-confirmation.png');
     results.push({case: 'Two four-hour lunch periods allowed', http: response.status(), units: 2, segments: 2,
       durationMinutes: 480, axeViolations: longAxe});
+
+    await checkWholeDayAdministration(admin, browser);
+    results.push({case: 'Whole-day calendar administration', splitWeekdays: true, noJavaScript: true, confirmedDeletion: true});
 
     const noJavaScript = await browser.newContext({viewport: {width: 390, height: 844}, javaScriptEnabled: false});
     const fallback = await noJavaScript.newPage();

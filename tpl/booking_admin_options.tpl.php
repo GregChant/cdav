@@ -44,7 +44,7 @@ $bookingBusinessOpen = $action === 'refresh_profile' || $bookingCurrentProjectUn
 			</div>
 			<?php } ?>
 		</div>
-		<div class="booking-fields booking-subgroup">
+		<div class="booking-fields booking-subgroup booking-fixed-only">
 			<?php foreach (array('allow_contiguous' => 'CDavBookingAllowContiguous', 'allow_split' => 'CDavBookingAllowSplit') as $field => $label) { ?>
 			<div class="booking-field">
 				<label for="<?php echo $field ?>"><?php echo $bookingText($label) ?></label>

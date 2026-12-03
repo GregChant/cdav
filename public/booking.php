@@ -38,6 +38,7 @@ require_once DOL_DOCUMENT_ROOT.'/includes/sabre/autoload.php';
 require_once dirname(__DIR__).'/class/CDavBookingService.php';
 require_once dirname(__DIR__).'/class/CDavBookingIdentity.php';
 require_once dirname(__DIR__).'/lib/cdav_transport.lib.php';
+require_once dirname(__DIR__).'/lib/cdav_booking_languages.lib.php';
 
 use Dolibarr\CDav\BookingException;
 use Dolibarr\CDav\BookingService;
@@ -50,7 +51,7 @@ header('X-Frame-Options: DENY');
 header("Content-Security-Policy: default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
 
 $locale = GETPOST('lang', 'aZ09');
-if (in_array($locale, array('fr', 'en'), true)) $langs->setDefaultLang($locale === 'fr' ? 'fr_FR' : 'en_US');
+if (is_string($locale) && isset(CDAV_BOOKING_LANGUAGES[$locale])) $langs->setDefaultLang(CDAV_BOOKING_LANGUAGES[$locale]);
 $langs->loadLangs(array('main', 'agenda', 'companies', 'cdav@cdav'));
 $json = $bookingWantsJson;
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -109,6 +110,8 @@ try {
 	$remote = (string) getUserRemoteIP(1); // Native trusted IP; no client-supplied forwarding headers.
 	$service->throttle('ip', $remote, 240, 300);
 	$bookingProfile = $service->publicProfile($bookingKey);
+	if (!empty($bookingProfile['config']['whole_day']) && (isset($_POST['selection']) || !empty($_GET['selection'])
+		|| isset($_GET['selection_action']) || isset($_GET['add']))) throw new BookingException('CDavBookingInvalid', 422);
 	$service->throttle($method, $bookingProfile['id'].'|'.$remote, $method === 'POST' ? 20 : 120, 300);
 	if (!$json) $bookingIdentity = \Dolibarr\CDav\BookingIdentity::build($bookingProfile['professional'] ?? array(), $mysoc ?? null, $conf);
 	if ($method === 'POST') {
@@ -253,6 +256,10 @@ if ($json) {
 		'timezone' => $bookingProfile['config']['timezone'], 'duration' => $bookingProfile['config']['duration'],
 		'date' => $bookingDate, 'slots' => $bookingSlots, 'request' => $bookingRequest, 'token' => newToken(),
 	));
+	if ($bookingError === '' && $bookingResult === null && !empty($bookingProfile['config']['whole_day'])) {
+		$response['whole_day'] = true;
+		$response['duration'] = $bookingSlots[0]['duration_minutes'] ?? null;
+	}
 	if ($bookingError === '' && $bookingResult === null && $bookingCalendar !== null) $response['calendar'] = $bookingCalendar;
 	if ($bookingError === '' && $bookingResult === null && $bookingSelectionValid) {
 		$response['selection'] = array('starts' => $bookingSelection, 'segments' => $bookingSelectionSegments, 'duration_minutes' => $bookingSelectionDuration);
