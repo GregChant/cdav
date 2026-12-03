@@ -118,6 +118,9 @@ native public-field visibility preferences. Reactivate CDav once after updating
 to install the technical group-receipt mapping table; profiles and publication
 keys are preserved.
 
+Version 6.5.9 packages the appointment recovery, calendar sync fixes and task
+descriptions delivered in versions 6.5.6 through 6.5.8.
+
 Version 6.5.8 labels CalDAV tasks as tasks in their descriptions and adds a
 link to the original Dolibarr record. Existing tasks in the synchronization
 window receive the new description on their next sync. Their notes, project,
