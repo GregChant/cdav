@@ -237,7 +237,7 @@ class CalendarWritePolicy
 	 *
 	 * @param array<string,mixed> $parts Authoritative description envelope from the exporter
 	 * @param string $description Incoming decoded iCalendar DESCRIPTION
-	 * @param string|null $replacementPrefix Trusted prefix reflecting authorized subject/address edits
+	 * @param string|string[]|null $replacementPrefix Trusted headers reflecting authorized subject/address edits
 	 * @return string Original native rich text for echoes, otherwise the edited note only
 	 */
 	public static function nativeNoteForReplacement(array $parts, $description, $replacementPrefix = null)
@@ -246,13 +246,16 @@ class CalendarWritePolicy
 		$description = self::withoutDocumentsFooter($description, (string) ($parts['documents_url'] ?? ''));
 		$text = (string) $parts['text'];
 		$native = (string) $parts['native_note'];
-		if (rtrim($description, "\n") === rtrim($text, "\n")) {
-			return $native;
+		$prefix = (string) $parts['note_prefix'];
+		$prefixes = array($prefix);
+		if (isset($parts['legacy_note_prefix'])) $prefixes[] = $parts['legacy_note_prefix'];
+		$body = substr($text, strlen($prefix));
+		foreach ($prefixes as $candidatePrefix) {
+			if (rtrim($description, "\n") === rtrim($candidatePrefix.$body, "\n")) return $native;
 		}
 		if (empty($parts['notes_editable'])) {
 			throw new Forbidden('The structured booking information must be edited in Dolibarr; its calendar description is read-only.');
 		}
-		$prefix = (string) $parts['note_prefix'];
 		$suffix = (string) $parts['note_suffix'];
 		// Some text editors append a paragraph after the generated project/contact section.
 		if ($suffix !== '' && !str_ends_with($suffix, "\n")) $description = rtrim($description, "\n");
@@ -261,11 +264,15 @@ class CalendarWritePolicy
 		if ($description === $currentNote || $description === $native) {
 			return $native;
 		}
-		$prefixes = array($prefix);
-		if ($replacementPrefix !== null) {
-			$prefixes[] = (string) $replacementPrefix;
-		}
-		foreach (array_unique($prefixes) as $candidatePrefix) {
+		$prefixes = array_unique(array_merge($prefixes, (array) $replacementPrefix));
+		foreach ($prefixes as $candidatePrefix) {
+			// A previously empty task header identifies only an exact legacy echo.
+			if ($candidatePrefix === '' && isset($parts['legacy_note_prefix'])) continue;
+			if ($body === '' && isset($parts['legacy_note_prefix'])) {
+				// The first note starts on a new line. Appending digits to the card URL edits the link.
+				if ($description === $candidatePrefix) return $native;
+				$candidatePrefix .= str_starts_with($description, $candidatePrefix."\n\n") ? "\n\n" : "\n";
+			}
 			if ($currentNote !== '' && str_starts_with($suffix, "\n\n")
 				&& $description === $candidatePrefix.substr($suffix, 2)) {
 				return '';
@@ -277,7 +284,9 @@ class CalendarWritePolicy
 			}
 		}
 		$heading = explode("\n", $prefix, 2)[0];
+		$legacyHeading = $parts['legacy_note_prefix_fields']['heading'] ?? '';
 		if (($heading !== '' && str_starts_with($description, $heading."\n"))
+			|| ($legacyHeading !== '' && str_starts_with($description, $legacyHeading."\n"))
 			|| ($suffix !== '' && str_ends_with($description, $suffix))) {
 			throw new Forbidden('The generated appointment, customer and project context must remain unchanged; edit only its Notes section or use Dolibarr.');
 		}
@@ -382,8 +391,9 @@ class CalendarWritePolicy
 					$prefix = $descriptionContext['prefix_for_fields']($descriptionContext, $changes['label'] ?? $original['original_subject'],
 						$changes['location'] ?? $original['original_location']);
 				}
-				// Repeating a new subject/address in the generated heading leaves the original rich notes intact.
-				if ($value !== $prefix.substr($descriptionContext['text'], strlen($descriptionContext['note_prefix']))) {
+				// Keep the native note when an editor merely repeats its authorized subject/location edits.
+				$currentPrefix = is_array($prefix) ? $prefix[0] : $prefix;
+				if ($value !== $currentPrefix.substr($descriptionContext['text'], strlen($descriptionContext['note_prefix']))) {
 					$note = self::nativeNoteForReplacement($descriptionContext, $value, $prefix);
 					if ($note !== $descriptionContext['native_note']) {
 						// iCalendar DESCRIPTION is plain text. The native notes editor also accepts HTML.

@@ -43,16 +43,13 @@ function appointmentStatusLiveNative($db, $actor, int $id, string $status): int
 }
 
 /**
- * Log into the real Agenda form using a transient in-memory cookie jar.
+ * Open an authenticated native form using a transient in-memory cookie jar.
  * @param array $context Isolated HTTP context
- * @param int $id Appointment to edit
- * @param string|null $status Optional forged or legitimate form state to submit
- * @param bool|null $occupied Optional explicit availability checkbox edit
- * @return string Native response HTML
+ * @param string $url Native form URL
+ * @return array Authenticated cURL handle and form HTML
  */
-function appointmentStatusLiveForm(array $context, int $id, ?string $status = null, ?bool $occupied = null): string
+function appointmentLiveOpenForm(array $context, string $url): array
 {
-	$url = substr($context['base_url'], 0, strpos($context['base_url'], '/custom/cdav/')).'/comm/action/card.php?id='.$id.'&action=edit';
 	$handle = curl_init($url);
 	curl_setopt_array($handle, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true,
 		CURLOPT_USERAGENT => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
@@ -67,6 +64,26 @@ function appointmentStatusLiveForm(array $context, int $id, ?string $status = nu
 		$page = curl_exec($handle);
 		liveAssert(is_string($page) && (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE) === 200
 			&& !str_contains($page, 'name="username"'), 'Unable to authenticate the native Agenda edit form');
+		return array($handle, $page);
+	} catch (Throwable $error) {
+		curl_close($handle);
+		throw $error;
+	}
+}
+
+/**
+ * Edit the native Agenda state using the regular form fields.
+ * @param array $context Isolated HTTP context
+ * @param int $id Appointment to edit
+ * @param string|null $status Optional appointment state to submit
+ * @param bool|null $occupied Optional explicit availability checkbox edit
+ * @return string Native response HTML
+ */
+function appointmentStatusLiveForm(array $context, int $id, ?string $status = null, ?bool $occupied = null): string
+{
+	$url = substr($context['base_url'], 0, strpos($context['base_url'], '/custom/cdav/')).'/comm/action/card.php?id='.$id.'&action=edit';
+	list($handle, $page) = appointmentLiveOpenForm($context, $url);
+	try {
 		if ($status !== null) {
 			$dom = new DOMDocument();
 			liveAssert($dom->loadHTML($page, LIBXML_NONET | LIBXML_NOWARNING | LIBXML_NOERROR), 'Native Agenda form is unreadable');

@@ -157,6 +157,7 @@ function invitationLiveCreate($db, $organizer, $invitee, array $context, int $pr
 	if ($taskId > 0) {
 		$event->elementtype = 'project_task';
 		$event->elementid = $taskId;
+		$event->fk_task = $taskId;
 	}
 	$event->contact_id = $contactId;
 	$event->socpeopleassigned = array($contactId => array('id' => $contactId));
@@ -316,7 +317,16 @@ function invitationLiveExternalCases($db, $organizer, $invitee, array $context, 
 	$view->destroy();
 	$seedRoles(businessLiveCalendar($stored, $repeatOrganizer));
 	$read = $http('GET', $copyPath);
-	liveHttpStatus($http('DELETE', $copyPath, null, array('If-Match: '.$read['headers']['etag'])), array(200, 204), 'Delete the historical copy with both organizer roles');
+	liveHttpStatus($http('DELETE', $copyPath, null, array('If-Match: '.$read['headers']['etag'], 'User-Agent: CalDavSynchronizer/4.5.0')), array(200, 204), 'Delete the historical copy with both organizer roles');
+	liveHttpStatus($http('DELETE', $copyPath), array(404), 'Retry the committed deletion of the Outlook copy');
+	$auditFrom = ' FROM '.MAIN_DB_PREFIX.'cdav_delete_audit WHERE action_id = '.$copyId;
+	$audit = liveRow($db, 'SELECT *'.$auditFrom);
+	liveAssert((int) liveRow($db, 'SELECT COUNT(*) AS nb'.$auditFrom)->nb === 1 && $audit !== null && $audit->outcome === 'delete'
+		&& $audit->reason === 'last_assignment' && $audit->source === 'caldav' && (int) $audit->entity === (int) $context['entity']
+		&& (int) $audit->calendar_id === (int) $invitee->id && (int) $audit->actor_id === (int) $invitee->id
+		&& $audit->http_method === 'DELETE' && $audit->client_agent === 'CalDavSynchronizer/4.5.0', 'The Outlook removal and retry must yield one physical deletion attributed to the DAV client');
+	liveAssert(liveRow($db, 'SELECT rowid FROM '.MAIN_DB_PREFIX.'cdav_deleted_appointment WHERE fk_actioncomm = '.$copyId) === null,
+		'A meeting imported by Outlook was incorrectly offered as a deleted native business appointment');
 	liveHttpStatus($http('GET', $copyPath), array(404), 'Removed invitation copy');
 	liveAssert(liveRow($db, 'SELECT id FROM '.MAIN_DB_PREFIX.'actioncomm WHERE id = '.$copyId) === null && invitationLiveProtectedState($db, $id) === $original,
 		'Removing one UID must leave the original accepted appointment and its native links intact');
@@ -688,15 +698,18 @@ function invitationLiveCases($db, $organizer, $admin, array $context, bool $cale
 		liveAssert($project->create($organizer) > 0 && $project->setValid($organizer) > 0, 'Unable to open the native invitation project');
 		require_once __DIR__.'/status_live_cases.php';
 		appointmentStatusLiveChecks($db, $organizer, $invitee, $context, (int) $project->id, (int) $contact->id, $events, $proof);
-		if ($calendarClientsOnly) {
-			invitationLiveExternalCases($db, $organizer, $invitee, $context, (int) $project->id, (int) $contact->id, $events, $proof);
-			return;
-		}
+		require_once __DIR__.'/deleted_appointment_live_cases.php';
+		invitationLiveDeletionAudit($db, $organizer, $invitee, $context, (int) $project->id, (int) $contact->id, $events);
 		$task = new Task($db);
 		$task->ref = 'INV-TASK-'.$context['token'];
 		$task->label = $context['prefix'].' Invitation task';
 		$task->fk_project = (int) $project->id;
 		liveAssert($task->create($organizer) > 0, 'Unable to create the invitation task');
+		invitationLiveRestore($db, $organizer, $invitee, $admin, $context, (int) $project->id, (int) $contact->id, (int) $task->id, $events);
+		if ($calendarClientsOnly) {
+			invitationLiveExternalCases($db, $organizer, $invitee, $context, (int) $project->id, (int) $contact->id, $events, $proof);
+			return;
+		}
 		$fixture = invitationLiveCreate($db, $organizer, $invitee, $context, (int) $project->id, (int) $contact->id, $events, (int) $task->id);
 		$id = $fixture['id'];
 		$state = invitationLiveProtectedState($db, $id, (int) $invitee->id);
@@ -986,6 +999,9 @@ function invitationLiveCases($db, $organizer, $admin, array $context, bool $cale
 		liveHttpStatus($http('organizer', 'DELETE', $deleted['organizer_path']), array(200, 204), 'INV16 organizer invitation deletion');
 		liveAssert(liveRow($db, 'SELECT id FROM '.MAIN_DB_PREFIX.'actioncomm WHERE id = '.$deleted['id']) === null,
 			'Organizer deletion left a shared native invitation behind');
+		$audit = liveRow($db, 'SELECT reason, outcome, actor_id FROM '.MAIN_DB_PREFIX.'cdav_delete_audit WHERE action_id = '.$deleted['id']);
+		liveAssert($audit !== null && $audit->reason === 'organizer_cancel' && $audit->outcome === 'delete' && (int) $audit->actor_id === (int) $organizer->id,
+			'INV16 must identify the organizer who removed the shared native meeting');
 		liveHttpStatus($http('invitee', 'GET', $deleted['invitee_path']), array(404), 'INV16 attendee copy removed with organizer deletion');
 		liveAssert($project->fetch((int) $project->id) > 0 && $contact->fetch((int) $contact->id, $admin) > 0,
 			'Invitation deletion removed independent native project or contact objects');
@@ -1019,7 +1035,7 @@ function invitationLiveCases($db, $organizer, $admin, array $context, bool $cale
 		foreach ($events as $id) {
 			$event = new ActionComm($db);
 			if ($event->fetch($id) > 0) liveAssert($event->delete($admin) > 0, 'Unable to clean up a native invitation fixture');
-			foreach (array('actioncomm_cdav' => 'fk_object', 'cdav_scheduling' => 'fk_actioncomm') as $table => $column) {
+			foreach (array('actioncomm_cdav' => 'fk_object', 'cdav_scheduling' => 'fk_actioncomm', 'cdav_delete_audit' => 'action_id', 'cdav_deleted_appointment' => 'fk_actioncomm') as $table => $column) {
 				liveAssert((bool) $db->query('DELETE FROM '.MAIN_DB_PREFIX.$table.' WHERE '.$column.' = '.$id), 'Unable to clean up invitation protocol metadata');
 			}
 		}

@@ -61,10 +61,31 @@ function agendaTodoLiveCases($db, $owner, $admin, array $context, $project, $tas
 		liveHttpStatus($get, array(200), 'Historical completed Agenda VTODO');
 		$calendar = \Sabre\VObject\Reader::read($get['body']);
 		$item = $calendar->VTODO;
+		$description = (string) $item->DESCRIPTION;
+		$cardUrl = (string) $item->URL;
+		$linkedTask = strpos($description, "Tâche\n[");
 		liveAssert((string) $item->UID === $uid && (string) $item->STATUS === 'COMPLETED'
 			&& (string) $item->{'PERCENT-COMPLETE'} === '100' && (string) $item->PRIORITY === '5' && !$item->select('VALARM')
-			&& str_contains((string) $item->DESCRIPTION, (string) $task->ref) && empty($before['event']['note']),
-			'Completed Agenda task must expose generated context without a native free note or reminder');
+			&& str_starts_with($description, "Tâche à effectuer\nObjet de la tâche : ".$todo->label)
+			&& str_ends_with($cardUrl, '/comm/action/card.php?id='.$id) && in_array($cardUrl, explode("\n", $description), true)
+			&& $linkedTask !== false && str_contains($description, (string) $task->ref) && empty($before['event']['note']),
+			'Completed Agenda task must expose its own card and the linked project task without a native free note or reminder');
+
+		// Simulate an Outlook cache containing this same native task rendered by 6.5.7.
+		$legacy = clone $calendar;
+		$legacy->VTODO->DESCRIPTION = "Rendez-vous\nObjet du rendez-vous : ".$todo->label."\n\n".substr($description, $linkedTask);
+		$legacyEtag = '"'.md5($legacy->serialize()).'"';
+		$legacy->destroy();
+		$conditionalGet = static function (string $etag) use ($context, $uri) {
+			return liveHttp($context['base_url'], $context['login'], $context['password'], 'GET',
+				$context['calendar_path'].rawurlencode($uri), null, array('If-None-Match: '.$etag));
+		};
+		$updated = $conditionalGet($legacyEtag);
+		liveHttpStatus($updated, array(200), 'Refresh previously cached Agenda task at its historical URI');
+		liveAssert($updated['body'] === $get['body'] && $updated['headers']['etag'] === '"'.md5($get['body']).'"'
+			&& $updated['headers']['etag'] !== $legacyEtag && $businessState() === $before,
+			'Refreshing an old task description must change its ETag without touching its native data or DAV mapping');
+		liveHttpStatus($conditionalGet($updated['headers']['etag']), array(304), 'Unchanged refreshed Agenda task');
 		$completed = gmdate('Ymd\THis\Z', $todo->datef + 3600);
 		$item->COMPLETED = $completed;
 		foreach (array('URL', 'LOCATION', 'TRANSP') as $name) $item->remove($name);

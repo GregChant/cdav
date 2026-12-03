@@ -367,6 +367,42 @@ foreach (array('fr_FR', 'fr_CH', 'en_US') as $language) {
 		'Time-only exports must omit linked task details');
 	$linkedCalendar->destroy();
 
+	$agendaTask = clone $linked;
+	$agendaTask->percent = 25;
+	$agendaTask->sourceuid = 'previously-synced-task';
+	$todoCalendar = descriptionCalendar($lib, $agendaTask);
+	$todo = $todoCalendar->VTODO;
+	$todoText = (string) $todo->DESCRIPTION;
+	$cardUrl = DOL_MAIN_URL_ROOT.'/comm/action/card.php?id=42';
+	descriptionAssert(str_starts_with($todoText, ($french ? 'Tâche à effectuer' : 'To-do')."\n")
+		&& str_contains($todoText, ($french ? 'Objet de la tâche' : 'Task subject').' : '.$agendaTask->label)
+		&& str_contains($todoText, ($french ? 'Lieu de la tâche' : 'Task location').' : Route du Rhône 8')
+		&& in_array($cardUrl, explode("\n", $todoText), true) && (string) $todo->URL === $cardUrl
+		&& (string) $todo->UID === $agendaTask->sourceuid && (string) $todo->{'PERCENT-COMPLETE'} === '25',
+		'Previously synchronized Agenda tasks must identify the task and its native card while preserving UID and progress');
+	foreach (array('Native appointment note', '[TASK-0037] Visite annuelle', DOL_MAIN_URL_ROOT.$taskPath,
+		'[PRJ-0042] Installation chauffage', 'Client & Associés SA', 'Camille Contact', 'camille@example.test') as $value) {
+		descriptionAssert(str_contains($todoText, $value), 'Agenda task lost native business information: '.$value);
+	}
+	$currentTodo = $todoCalendar->serialize();
+	// 6.5.7 used the same appointment-style description for this VTODO and the matching VEVENT.
+	foreach (array($todoText, $linkedText) as $clientText) {
+		$todo->DESCRIPTION = $clientText."\n";
+		$echo = Dolibarr\CDav\CalendarWritePolicy::planTaskChange($currentTodo, $todoCalendar->serialize(), $agendaTask->_cdav_description, true);
+		descriptionAssert(!$echo['changed'], 'A current or pre-upgrade task echo must preserve the native HTML note and business links');
+		$todo->DESCRIPTION = str_replace('Native appointment note', 'Revised task note', $clientText);
+		$edit = Dolibarr\CDav\CalendarWritePolicy::planTaskChange($currentTodo, $todoCalendar->serialize(), $agendaTask->_cdav_description, true);
+		descriptionAssert($edit['fields'] === array('note' => 'Revised task note'), 'Only the free note of an Agenda task may be copied to its native notes field');
+		$todo->DESCRIPTION = str_replace('TASK-0037', 'TASK-9999', $clientText);
+		try {
+			Dolibarr\CDav\CalendarWritePolicy::planTaskChange($currentTodo, $todoCalendar->serialize(), $agendaTask->_cdav_description, true);
+			throw new RuntimeException('A changed linked project task was accepted inside an Agenda task description');
+		} catch (Sabre\DAV\Exception\Forbidden $expected) {
+			// The same protected project-task relationship applies to both client descriptions.
+		}
+	}
+	$todoCalendar->destroy();
+
 	$before = $calendar->serialize();
 	$calendar->VEVENT->DTSTART->setDateTime(new DateTimeImmutable('2026-11-21 09:00:00', new DateTimeZone('Europe/Zurich')));
 	$calendar->VEVENT->DTEND->setDateTime(new DateTimeImmutable('2026-11-21 10:00:00', new DateTimeZone('Europe/Zurich')));
@@ -420,6 +456,25 @@ foreach (array('fr_FR', 'fr_CH', 'en_US') as $language) {
 }
 descriptionAssert($collectionTags['fr_FR'] !== $collectionTags['en_US'], 'Changing the native user language must invalidate the calendar collection tag');
 
+$blankTask = (object) array('elem_source' => 'ev', 'id' => 42, 'percent' => 0, 'label' => '', 'location' => '', 'note' => '');
+$parts = $lib->getCalendarDescriptionParts($blankTask);
+descriptionAssert(Dolibarr\CDav\CalendarWritePolicy::nativeNoteForReplacement($parts, '') === '',
+	'The exact empty legacy task description must preserve empty native notes');
+$plainNote = 'Read https://example.test/brief';
+descriptionAssert(Dolibarr\CDav\CalendarWritePolicy::nativeNoteForReplacement($parts, $plainNote) === $plainNote,
+	'A plain task note may contain its own link');
+descriptionAssert(Dolibarr\CDav\CalendarWritePolicy::nativeNoteForReplacement($parts, $parts['text']."\n\n".$plainNote) === $plainNote,
+	'The first note may follow the native task link in a new paragraph');
+foreach (array(99, 420) as $otherId) {
+	try {
+		$forged = str_replace('card.php?id=42', 'card.php?id='.$otherId, $parts['text']);
+		Dolibarr\CDav\CalendarWritePolicy::nativeNoteForReplacement($parts, $forged);
+		throw new RuntimeException('An empty legacy task header allowed a changed native task-card link: '.$otherId);
+	} catch (Sabre\DAV\Exception\Forbidden $expected) {
+		// The generated link stays protected, including IDs that share its numeric prefix.
+	}
+}
+
 $documentRoot = $languageRoot.'/agenda';
 $eventDocumentRoot = $documentRoot.'/'.$event->id;
 descriptionAssert(mkdir($eventDocumentRoot, 0700, true), 'Unable to prepare an Agenda file fixture');
@@ -472,9 +527,13 @@ $task->fk_projet = 4;
 $task->progress = 0;
 $task->note_public = 'Note publique de la tâche';
 $task->description = "- Première étape\n- [x] Étape terminée";
-$taskText = (string) descriptionCalendar($lib, $task)->VTODO->DESCRIPTION;
+$projectTodo = descriptionCalendar($lib, $task);
+$taskText = (string) $projectTodo->VTODO->DESCRIPTION;
 descriptionAssert(strpos($taskText, '[ ] Première étape') !== false && strpos($taskText, '[x] Étape terminée') !== false
-	&& strpos($taskText, '[PRJ-0042/TASK-01]') !== false, 'Project-task descriptions must retain checklists and task references');
+	&& strpos($taskText, '[PRJ-0042/TASK-01]') !== false && str_starts_with($taskText, "To-do\n")
+	&& in_array((string) $projectTodo->VTODO->URL, explode("\n", $taskText), true),
+	'Project-task descriptions must retain checklists and project references and link to their own task card');
+$projectTodo->destroy();
 descriptionAssert($task->_cdav_description['native_note'] === $task->description
 	&& strpos($task->_cdav_description['note_prefix'], $task->note_public) !== false,
 	'Public task notes must remain outside the editable task-description region');

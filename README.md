@@ -118,6 +118,25 @@ native public-field visibility preferences. Reactivate CDav once after updating
 to install the technical group-receipt mapping table; profiles and publication
 keys are preserved.
 
+Version 6.5.8 labels CalDAV tasks as tasks in their descriptions and adds a
+link to the original Dolibarr record. Existing tasks in the synchronization
+window receive the new description on their next sync. Their notes, project,
+linked project task, third party and contact still come from Dolibarr.
+
+Version 6.5.7 returns HTTP 503 when a database error interrupts a calendar
+lookup, so clients can retry reading the calendar or appointment. If another
+sync request publishes a newer calendar inventory during a scan, CDav reads
+the inventory again before reporting additions or removals. Internal administrators
+can open the CalDAV appointment trash next to online booking in the Agenda and
+Tools menus after reactivating CDav.
+
+Version 6.5.6 records Agenda deletions and CalDAV assignment removals for seven
+days, including the account, client, affected calendar and reason. When CalDAV
+deletes a Dolibarr-created appointment, an internal administrator has 30 days to
+restore its native ID, project, task, contacts and assignments from CDav setup.
+Reactivate CDav after upgrading to install the tables and their daily cleanup job.
+See the [deletion audit query](doc/protection-metier-dav-fr.md#journal-des-suppressions).
+
 Version 6.5.5 loads the DAV account's personal interface language and uses a
 stable language for calendar and address-book exports. Automatic or empty
 preferences fall back to explicit account/instance settings, then English,

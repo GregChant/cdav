@@ -64,48 +64,71 @@ class SyncStore
 			return null;
 		}
 		$this->pruneOrphanCollections();
-
-		$normalized = array();
-		foreach ($objects as $uri => $etag) {
-			$uri = (string) $uri;
-			if ($uri === '' || strlen($uri) > 1024) {
-				continue;
-			}
-			$normalized[hash('sha256', $uri)] = array(
-				'uri' => $uri,
-				'etag' => hash('sha256', (string) $etag),
-			);
-		}
-
-		// INSERT IGNORE inside two concurrent transactions can take shared locks
-		// on the same unique key and deadlock when both then request FOR UPDATE.
-		// Initialize in autocommit mode, then serialize reconciliation explicitly.
 		$this->ensureCollection($scope, $collectionId);
+		$this->tokenCache[$cacheKey] = $this->reconcile($scope, $collectionId, $objects);
+		return $this->tokenCache[$cacheKey];
+	}
+
+	/**
+	 * Bind a native calendar inventory to the journal revision observed before its scan.
+	 * @param int $calendarId Calendar owner
+	 * @param callable $readObjects Reads URI => ETag at the supplied revision (null without sync tables).
+	 * @return array{objects:array,token:?string} Inventory and its committed token
+	 */
+	public function calendarSnapshot($calendarId, callable $readObjects)
+	{
+		if (!$this->isAvailable()) return array('objects' => $readObjects(null), 'token' => null);
+		$this->pruneOrphanCollections();
+		$this->ensureCollection('cal', $calendarId);
+		$revision = $this->readCollectionToken('cal', $calendarId);
+		$expected = $this->formatToken('cal', $calendarId, $revision);
+		$objects = $readObjects($expected);
+		$cacheKey = 'cal:'.$calendarId.':'.hash('sha256', serialize($objects));
+		if (($this->tokenCache[$cacheKey] ?? null) === $expected && $this->readCollectionToken('cal', $calendarId) === $revision) {
+			return array('objects' => $objects, 'token' => $expected);
+		}
+		$token = $this->reconcile('cal', $calendarId, $objects, $revision, $readObjects);
+		// A competing revision may have replaced the original inventory inside reconcile().
+		$this->tokenCache['cal:'.$calendarId.':'.hash('sha256', serialize($objects))] = $token;
+		return array('objects' => $objects, 'token' => $token);
+	}
+
+	/** Compare the observation to the committed journal while holding its collection row lock. */
+	private function reconcile($scope, $collectionId, array &$objects, $expectedRevision = null, ?callable $readObjects = null)
+	{
 		if (!$this->db->begin()) {
 			throw new \RuntimeException('Unable to start the DAV sync transaction');
 		}
 		try {
 			$latestToken = $this->readCollectionToken($scope, $collectionId, true);
-			// Lock before taking the snapshot so concurrent REPORT requests cannot
-			// journal the same native transition twice from a stale transaction view.
+			// A faster request can journal a new appointment while this request is
+			// rendering an older inventory. Re-read under the lock before diffing.
+			if ($expectedRevision !== null && $expectedRevision !== $latestToken) {
+				$objects = $readObjects($this->formatToken($scope, $collectionId, $latestToken));
+			}
 			$state = $this->readState($scope, $collectionId);
-
-			foreach ($normalized as $hash => $object) {
+			$seen = array();
+			foreach ($objects as $uri => $etag) {
+				$uri = (string) $uri;
+				if ($uri === '' || strlen($uri) > 1024) continue;
+				$hash = hash('sha256', $uri);
+				$etagHash = hash('sha256', (string) $etag);
+				$seen[$hash] = true;
 				$operation = null;
 				if (!isset($state[$hash])) {
 					$operation = 'A';
-				} elseif (!hash_equals((string) $state[$hash]['etag'], (string) $object['etag'])
-					|| (string) $state[$hash]['uri'] !== (string) $object['uri']) {
+				} elseif (!hash_equals((string) $state[$hash]['etag'], $etagHash)
+					|| (string) $state[$hash]['uri'] !== $uri) {
 					$operation = 'M';
 				}
 				if ($operation !== null) {
-					$latestToken = $this->appendChange($scope, $collectionId, $hash, $object['uri'], $operation);
-					$this->upsertState($scope, $collectionId, $hash, $object['uri'], $object['etag']);
+					$latestToken = $this->appendChange($scope, $collectionId, $hash, $uri, $operation);
+					$this->upsertState($scope, $collectionId, $hash, $uri, $etagHash);
 				}
 			}
 
 			foreach ($state as $hash => $object) {
-				if (!isset($normalized[$hash])) {
+				if (!isset($seen[$hash])) {
 					$latestToken = $this->appendChange($scope, $collectionId, $hash, $object['uri'], 'D');
 					$this->deleteState($scope, $collectionId, $hash);
 				}
@@ -127,9 +150,7 @@ class SyncStore
 			throw $e;
 		}
 
-		$token = $this->formatToken($scope, $collectionId, (int) $latestToken);
-		$this->tokenCache[$cacheKey] = $token;
-		return $token;
+		return $this->formatToken($scope, $collectionId, $latestToken);
 	}
 
 	/**
@@ -162,13 +183,14 @@ class SyncStore
 	 *
 	 * @param string|null $syncToken Token without Sabre's URL prefix
 	 * @param array<string,string> $objects Current URI => ETag map
+	 * @param string|null $currentTokenString Token already committed with this exact inventory
 	 * @return array<string,mixed>|null
 	 */
-	public function getChanges($scope, $collectionId, $syncToken, $limit, array $objects)
+	public function getChanges($scope, $collectionId, $syncToken, $limit, array $objects, $currentTokenString = null)
 	{
 		$scope = $this->validateScope($scope);
 		$collectionId = (int) $collectionId;
-		$currentTokenString = $this->synchronize($scope, $collectionId, $objects);
+		$currentTokenString = $currentTokenString ?? $this->synchronize($scope, $collectionId, $objects);
 		if ($currentTokenString === null) {
 			return null;
 		}
@@ -266,6 +288,8 @@ class SyncStore
 
 	private function ensureCollection($scope, $collectionId)
 	{
+		// Initialize in autocommit before FOR UPDATE: two duplicate-key inserts
+		// inside transactions can deadlock when both upgrade their shared locks.
 		$sql = 'INSERT IGNORE INTO '.MAIN_DB_PREFIX.'cdav_sync_collection'
 			.' (entity, scope, collection_id, synctoken, min_token, initialized) VALUES ('
 			.$this->entity.', \''.$this->db->escape($scope).'\', '.((int) $collectionId).', 0, 0, 0)';

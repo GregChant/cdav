@@ -117,6 +117,8 @@ class CalendarReadDatabase
 {
 	public $rows = array();
 	public $failList = false;
+	public $failObjectFor = 0;
+	public $failOwner = false;
 	public $failMetadataFor = 0;
 	public $counts = array('list' => 0, 'single' => 0, 'metadata' => 0, 'recurrence' => 0, 'links' => 0, 'user' => 0);
 	/** @param int $count Synthetic native Agenda rows */
@@ -163,12 +165,16 @@ class CalendarReadDatabase
 		$rows = array();
 		if (str_contains($sql, 'FROM llx_user u')) {
 			$this->counts['user']++;
-			$rows[] = (object) array('rowid' => 7, 'login' => 'load', 'firstname' => 'Read', 'lastname' => 'Fixture', 'color' => '123456');
+			if ($this->failOwner) return false;
+			if (!str_contains($sql, 'u.rowid = 999 ')) {
+				$rows[] = (object) array('rowid' => 7, 'login' => 'load', 'firstname' => 'Read', 'lastname' => 'Fixture', 'color' => '123456');
+			}
 		} elseif (str_contains($sql, 'FROM llx_actioncomm AS a')) {
 			$id = preg_match('/AND a\.id = ([0-9]+)/', $sql, $match) ? (int) $match[1] : 0;
 			if (!$id && str_contains($sql, "'calendar-client-4.ics'")) $id = 4;
 			$this->counts[$id > 0 ? 'single' : 'list']++;
 			if (!$id && $this->failList) return false;
+			if ($id > 0 && $id === $this->failObjectFor) return false;
 			$rows = $id > 0 ? (isset($this->rows[$id]) ? array($this->rows[$id]) : array()) : array_values($this->rows);
 		} elseif (str_contains($sql, 'SELECT calendardata FROM llx_cdav_scheduling')) {
 			$this->counts['metadata']++;
@@ -420,7 +426,27 @@ foreach (array('failMetadataFor' => 2, 'failList' => true) as $failure => $value
 	calendarReadAssert(count($backend->getCalendarObjects(7)) === 5, 'A repaired native source must return every resource after a failed listing');
 }
 
+// An unreadable owner or resource must never be reported to clients as an absent appointment.
+foreach (array('discovery', 'collection', 'GET', 'multiget') as $operation) {
+	list($database, , $backend, $server) = calendarReadFixture(5, true);
+	$database->failOwner = in_array($operation, array('discovery', 'collection'), true);
+	$database->failObjectFor = 4;
+	$status = 0;
+	try {
+		if ($operation === 'discovery') $backend->getCalendarsForUser('principals/load');
+		if ($operation === 'collection') $backend->getCalendarObjects(7);
+		if ($operation === 'GET') $server->tree->getNodeForPath('7-cal-load/'.$uri);
+		if ($operation === 'multiget') $server->tree->getMultipleNodes(array('7-cal-load/1-ev-'.CDAV_URI_KEY, '7-cal-load/'.$uri));
+	} catch (Sabre\DAV\Exception $error) {
+		$status = $error->getHTTPCode();
+	}
+	calendarReadAssert($status === 503, 'Failed '.$operation.' must return a server error before reporting missing objects');
+	$database->failOwner = false;
+	$database->failObjectFor = 0;
+	calendarReadAssert($backend->getCalendarObject(7, $uri) !== null, 'Read must recover after the native database is available: '.$operation);
+}
 list($database, , $backend) = calendarReadFixture(5, true);
+calendarReadAssert($backend->getCalendarObjects(999) === array(), 'A successfully queried missing calendar owner must remain absent');
 $backend->getCalendarObjects(7);
 calendarReadAssert($backend->getCalendarObject(7, '999-ev-'.CDAV_URI_KEY) === null, 'An unknown native resource must remain absent');
 $database->rows[999] = clone $database->rows[4];
@@ -429,6 +455,46 @@ $database->rows[999]->uuidext = '';
 calendarReadAssert($backend->getCalendarObject(7, '999-ev-'.CDAV_URI_KEY) !== null, 'A completed snapshot must never negatively cache a subsequently created resource');
 $backend->user->canRead = false;
 calendarReadAssert($backend->getCalendarObject(7, $uri) === null && $backend->getCalendarObjects(7) === array(), 'Warmed resources must still pass current native Agenda rights');
+// The backend must reject the report before presenting any inventory to the journal.
+$syncStoreProperty = new ReflectionProperty($backend, 'syncStore');
+$syncStoreProperty->setValue($backend, new stdClass());
+calendarReadAssert($backend->getChangesForCalendar(7, null, 1) === null, 'Denied calendar reports must never reconcile an empty inventory');
+
+// Reproduce a change of journal revision during a slow scan with a warm request cache.
+list($database, , $backend) = calendarReadFixture(5, true);
+$syncStoreProperty->setValue($backend, new class($database) {
+	private $db;
+	private $requests = 0;
+	/** @param object $db Isolated native fixture */
+	public function __construct($db)
+	{
+		$this->db = $db;
+	}
+	/**
+	 * @param int $calendarId Calendar owner
+	 * @param callable $readObjects Read the current inventory
+	 * @return array Simulated competing revisions and the resulting native inventory
+	 */
+	public function calendarSnapshot($calendarId, callable $readObjects)
+	{
+		$token = '1-cal-7-5';
+		$objects = $readObjects($token);
+		calendarReadAssert(count($objects) === 5, 'First read must have the original inventory');
+		if (++$this->requests === 2) {
+			$this->db->rows[6] = clone $this->db->rows[4];
+			$this->db->rows[6]->id = 6;
+			$this->db->rows[6]->uuidext = '';
+			$token = '1-cal-7-6';
+			$objects = $readObjects($token);
+			calendarReadAssert(isset($objects['6-ev-'.CDAV_URI_KEY]), 'A changed journal revision must invalidate old request-local membership');
+		}
+		return array('objects' => $objects, 'token' => $token);
+	}
+});
+$backend->getCalendarsForUser('principals/load');
+$discovery = $backend->getCalendarsForUser('principals/load');
+calendarReadAssert($discovery[0]['{DAV:}sync-token'] === '1-cal-7-6' && $database->counts['list'] === 2,
+	'Steady journal revisions must reuse cached membership and an intervening revision must force one fresh native read');
 
 // Legacy aliases must not bypass native URI routing merely because the list was warmed.
 foreach (array('999-pt-', '4-pt-', '999-ev-') as $prefix) {

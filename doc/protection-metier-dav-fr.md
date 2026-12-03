@@ -103,6 +103,76 @@ peuvent pas remplacer le tiers ou les contacts natifs.
 Désactiver l’option autorise les modifications CalDAV habituelles des événements
 Dolibarr. La conservation de leurs liaisons tiers et contacts reste obligatoire.
 
+### Journal des suppressions
+
+Depuis la version 6.5.6, réactiver le module après la mise à jour installe le
+journal et sa tâche planifiée de nettoyage. Le journal couvre les suppressions
+effectuées par l’API native `ActionComm::delete()` avec ses triggers actifs
+(interface, API, clients CalDAV) et les retraits d’affectation par CalDAV.
+Dans phpMyAdmin, sélectionner la base du CRM et adapter le préfixe `llx_` au besoin.
+
+```sql
+SELECT datec, entity, action_id, actor_id, calendar_id, source,
+       http_method, client_agent, entrypoint, outcome, reason
+FROM llx_cdav_delete_audit
+WHERE datec >= NOW() - INTERVAL 7 DAY
+ORDER BY datec DESC, rowid DESC;
+```
+
+`action_id` désigne la fiche Agenda et `actor_id` le compte qui a exécuté
+l’opération. `client_agent` reprend le logiciel déclaré dans la requête.
+Un compte partagé ou une synchronisation automatique nécessitent de recouper
+l’heure et l’identifiant avec les journaux d’accès et le rapport du client.
+
+| Résultat ou motif | Interprétation |
+| --- | --- |
+| `delete` | La transaction a supprimé la fiche native. |
+| `detach` | Le calendrier a perdu son affectation. La fiche a été conservée. |
+| `last_assignment` | Le calendrier supprimé détenait la dernière affectation. |
+| `shared_detach` | Un autre calendrier conserve le rendez-vous. |
+| `organizer_cancel` | Suppression d’une invitation depuis le calendrier de l’organisateur. |
+| `series_cleanup` | Une mise à jour CalDAV a regroupé des occurrences d’une ancienne série. |
+| `native_delete` | Un appel à la suppression native est intervenu hors de ces chemins CalDAV. |
+
+La tâche quotidienne et chaque nouvelle écriture purgent les entrées vieilles de
+plus de sept jours pour l’entité concernée. Une transaction annulée annule
+aussi son entrée. Les SQL directs, les appels qui désactivent les triggers et les
+opérations antérieures à l’installation échappent au journal. La table
+`cdav_sync_change` indique quand une synchronisation a constaté une disparition.
+
+### Restaurer un rendez-vous métier
+
+Quand CalDAV efface une fiche créée dans Dolibarr, CDav en conserve une copie
+pendant **30 jours à partir de la suppression**. Un administrateur interne
+trouve **Corbeille des rendez-vous CalDAV** juste après **Rendez-vous en ligne**
+dans les menus **Agenda** et **Outils** à partir de la version 6.5.7.
+Il peut aussi passer par **Configuration du module CDav → Protection des données métier**
+à partir de la version 6.5.6. La liste couvre l’entité active. Sélectionner la
+fiche, vérifier le compte et la date de suppression puis confirmer la
+restauration. Dolibarr rouvre la fiche avec son identifiant d’origine, ses dates,
+sa tâche, son projet, son tiers, ses contacts et ses affectations. Si une
+référence nécessaire a disparu ou si l’identifiant est occupé, la restauration
+échoue et la copie reste disponible.
+
+La copie est prise dans la transaction qui efface la fiche. Une désaffectation
+simple, une consultation et une suppression d’événement d’origine CalDAV ne
+créent aucune copie. Les fichiers binaires des pièces jointes gérées par DAV
+sont exclus. La page signale les fichiers concernés. La restauration libère la
+copie des données métier et conserve la trace de l’opération jusqu’à l’échéance.
+Pour une suppression antérieure à la mise à jour, rechercher la fiche et ses
+relations dans une sauvegarde Dolibarr importée dans une base séparée.
+
+Pour retrouver aussi les restaurations des trente derniers jours dans phpMyAdmin,
+choisir l’entité concernée dans cette requête.
+
+```sql
+SELECT fk_actioncomm, date_deleted, fk_user_delete, fk_calendar, client_agent,
+       http_method, reason, restored_at, restored_by
+FROM llx_cdav_deleted_appointment
+WHERE entity = 1 AND expires_at > NOW()
+ORDER BY date_deleted DESC, rowid DESC;
+```
+
 ## Contacts, tiers et adhérents
 
 La protection des liaisons CardDAV est permanente. Les coordonnées usuelles

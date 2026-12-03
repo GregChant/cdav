@@ -32,6 +32,8 @@ require_once __DIR__.'/CDavCalendarWritePolicy.php';
 require_once __DIR__.'/CDavInvitationPolicy.php';
 require_once __DIR__.'/CDavCalendarReadCache.php';
 require_once __DIR__.'/CDavAppointmentStatus.php';
+require_once __DIR__.'/CDavDeletionAudit.php';
+require_once __DIR__.'/CDavDeletedAppointment.php';
 require_once dirname(__DIR__).'/lib/cdav_transport.lib.php';
 
 class Dolibarr extends AbstractBackend implements SyncSupport {
@@ -109,6 +111,8 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 
 	/** @var \Dolibarr\CDav\CalendarReadCache|null One request's bounded read representations. */
 	private $calendarReadCache = null;
+	/** @var array<string,string> Journal revision of each completed request-local inventory. */
+	private $calendarSyncTokens = array();
 
 	/**
 	 * List of CalDAV properties, and how they map to database fieldnames
@@ -201,17 +205,14 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 				AND u.login = \''.$this->db->escape($principalMatch[1]).'\'';
 
 		$result = $this->db->query($sql);
+		if (!$result) throw new DAV\Exception\ServiceUnavailable('Unable to read the calendar owner list.');
 		while($row = $this->db->fetch_array($result))
 		{
 			if ((int) $row['rowid'] !== (int) $this->user->id && !$this->_hasAgendaRight('allactions', 'read')) {
 				continue;
 			}
-			$objects = array();
-			foreach ($this->getCalendarObjects((int) $row['rowid']) as $object) {
-				$objects[(string) $object['uri']] = (string) ($object['etag'] ?? '');
-			}
-			ksort($objects, SORT_STRING);
-			$collectionTag = hash('sha256', CDAV_URI_KEY.'|'.serialize($objects));
+			$snapshot = $this->_calendarSyncSnapshot((int) $row['rowid']);
+			$collectionTag = hash('sha256', CDAV_URI_KEY.'|'.serialize($snapshot['objects']));
 
 			$calendar = [
 				'id'                                                                 => $row['rowid'],
@@ -227,9 +228,8 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 				'{http://apple.com/ns/ical/}calendar-color'                          => ($row['color']=='')?'':('#'.$row['color']),
 
 			];
-			$syncToken = $this->syncStore->synchronize('cal', (int) $row['rowid'], $objects);
-			if ($syncToken !== null) {
-				$calendar['{DAV:}sync-token'] = $syncToken;
+			if ($snapshot['token'] !== null) {
+				$calendar['{DAV:}sync-token'] = $snapshot['token'];
 			}
 			$calendars[] = $calendar;
 		}
@@ -332,9 +332,7 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 
 		debug_log("getCalendarObjects( $calendarId )");
 
-		if (!$this->_hasAgendaRight('myactions', 'read')
-			|| ((int) $calendarId !== (int) $this->user->id && !$this->_hasAgendaRight('allactions', 'read'))
-			|| !$this->_calendarUserExists($calendarId)) {
+		if (!$this->_canReadCalendar($calendarId)) {
 			return array();
 		}
 		$context = $this->_calendarReadContext($calendarId);
@@ -343,6 +341,7 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 		if ($cached !== null) return $cached;
 		// A new enumeration must not revive membership from an incomplete older scan.
 		$this->calendarReadCache->forgetContext($context);
+		unset($this->calendarSyncTokens[$context]);
 		try {
 			$objects = $this->cdavLib->getFullCalendarObjects($calendarId, false, function (array $object, $source) use ($context) {
 				$this->_cacheCalendarReadObject($context, $object, $source);
@@ -464,25 +463,21 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 
 		$result = $this->db->query($sql);
 
-		if ($result)
-		{
-			if ($obj = $this->db->fetch_object($result))
-			{
-				$calendardata = $this->cdavLib->toVCalendar($calid, $obj, true);
-
-				$calevent = [
-					'id' => $obj->id,
-					'uri' => $this->cdavLib->getCalendarObjectUri($obj, $elem_source),
-					'lastmodified' => strtotime($obj->lastupd),
-					'etag' => '"'.md5($calendardata).'"',
-					'calendarid'   => $calendarId,
-					'size' => strlen($calendardata),
-					'calendardata' => $calendardata,
-					'component' => strpos($calendardata, 'BEGIN:VEVENT') !== false ? 'vevent' : 'vtodo',
-				];
-				if (isset($obj->_cdav_description) && is_array($obj->_cdav_description)) {
-					$calevent['_cdav_description'] = $obj->_cdav_description;
-				}
+		if (!$result) throw new DAV\Exception\ServiceUnavailable('Unable to read the native calendar object.');
+		if ($obj = $this->db->fetch_object($result)) {
+			$calendardata = $this->cdavLib->toVCalendar($calid, $obj, true);
+			$calevent = [
+				'id' => $obj->id,
+				'uri' => $this->cdavLib->getCalendarObjectUri($obj, $elem_source),
+				'lastmodified' => strtotime($obj->lastupd),
+				'etag' => '"'.md5($calendardata).'"',
+				'calendarid'   => $calendarId,
+				'size' => strlen($calendardata),
+				'calendardata' => $calendardata,
+				'component' => strpos($calendardata, 'BEGIN:VEVENT') !== false ? 'vevent' : 'vtodo',
+			];
+			if (isset($obj->_cdav_description) && is_array($obj->_cdav_description)) {
+				$calevent['_cdav_description'] = $obj->_cdav_description;
 			}
 		}
 
@@ -1063,8 +1058,16 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 			WHERE u.rowid = '.$calendarId.' AND u.statut > 0 AND u.fk_soc IS NULL
 			AND u.entity IN ('.getEntity('user').')';
 		$result = $this->db->query($sql);
-		$this->calendarUserCache[$calendarId] = (bool) ($result && $this->db->fetch_object($result));
+		if (!$result) throw new DAV\Exception\ServiceUnavailable('Unable to read the calendar owner.');
+		$this->calendarUserCache[$calendarId] = (bool) $this->db->fetch_object($result);
 		return $this->calendarUserCache[$calendarId];
+	}
+
+	private function _canReadCalendar($calendarId)
+	{
+		return $this->_hasAgendaRight('myactions', 'read')
+			&& ((int) $calendarId === (int) $this->user->id || $this->_hasAgendaRight('allactions', 'read'))
+			&& $this->_calendarUserExists($calendarId);
 	}
 
 	/** Return the active Dolibarr entity selected by main.inc.php. */
@@ -1195,7 +1198,7 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 		$existing = $this->getCalendarObject((int) $calendarId, (string) $objectUri);
 		$internal = $this->_parseInternalObjectUri((string) $objectUri);
 		$descriptionContext = $existing['_cdav_description'] ?? array();
-		if ($descriptionContext) $descriptionContext['prefix_for_fields'] = array($this->cdavLib, 'getCalendarDescriptionPrefixForFields');
+		if ($descriptionContext) $descriptionContext['prefix_for_fields'] = array($this->cdavLib, 'getCalendarDescriptionPrefixesForFields');
 		$documentsUrl = (string) ($existing['_cdav_description']['documents_url'] ?? '');
 		if ($documentsUrl !== '') {
 			$existing['calendardata'] = \Dolibarr\CDav\CalendarWritePolicy::calendarWithoutDocumentsLink((string) $existing['calendardata'], $documentsUrl);
@@ -1785,8 +1788,8 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 		$original = $parts['note_prefix_fields'];
 		$title = isset($data['provided']['SUMMARY']) ? $data['label'] : $original['original_subject'];
 		$location = isset($data['provided']['LOCATION']) ? $data['location'] : $original['original_location'];
-		$prefix = $this->cdavLib->getCalendarDescriptionPrefixForFields($parts, $title, $location);
-		return \Dolibarr\CDav\CalendarWritePolicy::nativeNoteForReplacement($parts, $data['description'], $prefix);
+		$prefixes = $this->cdavLib->getCalendarDescriptionPrefixesForFields($parts, $title, $location);
+		return \Dolibarr\CDav\CalendarWritePolicy::nativeNoteForReplacement($parts, $data['description'], $prefixes);
 	}
 
 	/** Populate an ActionComm through fields supported by Dolibarr's native API. */
@@ -2245,9 +2248,10 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 	 * @param int $eventId Locked native appointment
 	 * @param int $calendarId Calendar being removed
 	 * @param string $currentData Locked original calendar representation
+	 * @param array|null $declinePlan Personal response to apply if the meeting survives
 	 * @return bool Whether the authenticated organizer is cancelling the whole meeting
 	 */
-	private function _prepareInvitationRemoval($eventId, $calendarId, $currentData)
+	private function _prepareInvitationRemoval($eventId, $calendarId, $currentData, &$declinePlan)
 	{
 		if ((int) $calendarId !== (int) $this->user->id) {
 			$organizer = $this->_hasAgendaRight('allactions', 'delete') ? $this->_nativeOrganizerIdentity((int) $eventId, $currentData) : null;
@@ -2270,8 +2274,7 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 				}
 			}
 			if (!$responding) return false;
-			$plan = \Dolibarr\CDav\InvitationPolicy::plan((string) $currentData, $calendar->serialize(), $email, $this->_isProtectedEvent((int) $eventId));
-			if ($plan !== null) $this->_applyInvitationPlan((int) $eventId, (int) $calendarId, $plan);
+			$declinePlan = \Dolibarr\CDav\InvitationPolicy::plan((string) $currentData, $calendar->serialize(), $email, $this->_isProtectedEvent((int) $eventId));
 			return false;
 		} finally {
 			$calendar->destroy();
@@ -2284,16 +2287,22 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 	 * @param int $eventId Native Agenda identifier
 	 * @param int $calendarId Calendar owner
 	 * @param array $deferredFiles Physical files to remove only after transaction commit
-	 * @param bool $cancelAsOrganizer Whether the authenticated native owner cancels the shared invitation
+	 * @param string $reason Calendar deletion, organizer cancellation or legacy series cleanup
+	 * @param array|null $declinePlan Personal response for a surviving meeting
 	 * @return void
 	 */
-	private function _detachActionCommFromCalendar($eventId, $calendarId, array &$deferredFiles = array(), $cancelAsOrganizer = false)
+	private function _detachActionCommFromCalendar($eventId, $calendarId, array &$deferredFiles, $reason, ?array $declinePlan = null)
 	{
 		require_once DOL_DOCUMENT_ROOT.'/comm/action/class/actioncomm.class.php';
 		$event = new \ActionComm($this->db);
-		if ($event->fetch((int) $eventId) <= 0) {
+		if ($event->fetch((int) $eventId, '', '', '', 0) <= 0) {
 			throw new \Sabre\DAV\Exception\NotFound('Dolibarr event not found');
 		}
+		// Native fetch() ignores resource read failures. Verify assignments before deciding to delete.
+		if ($event->fetchResources() <= 0) {
+			throw new \Sabre\DAV\Exception('Unable to read the appointment assignments before removal');
+		}
+		$cancelAsOrganizer = ($reason === 'organizer_cancel');
 		if ($cancelAsOrganizer && (int) $event->userownerid !== (int) $this->user->id
 			&& !$this->_hasAgendaRight('allactions', 'delete')) {
 			throw new Forbidden('Only the native meeting owner may cancel it for every participant.');
@@ -2305,11 +2314,22 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 				$remainingAssignments[$id] = is_array($assignment) ? $assignment : array('id' => $id);
 			}
 		}
+		$audit = array('source' => 'caldav', 'calendar_id' => (int) $calendarId, 'reason' => $reason);
+		if ($reason === 'calendar_delete') {
+			$audit['reason'] = $remainingAssignments ? 'shared_detach' : 'last_assignment';
+		}
+		if (!$remainingAssignments && !\Dolibarr\CDav\BusinessPolicy::isDavCreated($this->db, (int) $eventId)) {
+			(new \Dolibarr\CDav\DeletedAppointment($this->db))->capture($event, $this->user, $audit);
+		} elseif ($remainingAssignments && $declinePlan !== null) {
+			$this->_applyInvitationPlan((int) $eventId, (int) $calendarId, $declinePlan);
+		}
 		$this->_deleteNativeReminders((int) $eventId, $cancelAsOrganizer ? 0 : (int) $calendarId);
 		if (!$remainingAssignments) {
 			$deferredFiles = array_merge($deferredFiles, $this->managedAttachmentStore->removeAllForEvent((int) $eventId, true));
 			$this->_deleteActionCommLinks((int) $eventId);
 			$this->_deleteCalendarMetadata((int) $eventId);
+			// The native ACTION_DELETE trigger records the physical deletion once.
+			$event->context['cdav_deletion_audit'] = $audit;
 			if ($event->delete($this->user) <= 0) {
 				throw new \Sabre\DAV\Exception('Unable to delete the Dolibarr event: '.$event->error);
 			}
@@ -2338,6 +2358,8 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 			throw new \Sabre\DAV\Exception('Unable to detach the Dolibarr event: '.$event->error);
 		}
 		$this->_restoreActionCommResourceMetadata((int) $eventId, $remainingAssignments, $event->socpeopleassigned);
+		$audit['outcome'] = 'detach';
+		(new \Dolibarr\CDav\DeletionAudit($this->db))->record($event, $this->user, $audit);
 	}
 
 	private function _getActionType($componentType)
@@ -2790,7 +2812,7 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 			if ($this->_isProtectedEvent($eventId)) {
 				throw new Forbidden('A legacy series cleanup cannot remove protected Dolibarr appointments.');
 			}
-			$this->_detachActionCommFromCalendar($eventId, (int) $calendarId, $deferredFiles);
+			$this->_detachActionCommFromCalendar($eventId, (int) $calendarId, $deferredFiles, 'series_cleanup');
 		}
 	}
 
@@ -3121,9 +3143,10 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 			}
 			if ($source === 'ev') {
 				$current = $this->getCalendarObject((int) $calendarId, (string) $objectUri);
-				$cancelAsOrganizer = $this->_prepareInvitationRemoval($oid, (int) $calendarId, (string) $current['calendardata']);
+				$declinePlan = null;
+				$cancelAsOrganizer = $this->_prepareInvitationRemoval($oid, (int) $calendarId, (string) $current['calendardata'], $declinePlan);
 				$organizerIdentity = $cancelAsOrganizer ? $this->_nativeOrganizerIdentity($oid, (string) $current['calendardata']) : null;
-				$this->_detachActionCommFromCalendar($oid, (int) $calendarId, $removedAttachments, $cancelAsOrganizer);
+				$this->_detachActionCommFromCalendar($oid, (int) $calendarId, $removedAttachments, $cancelAsOrganizer ? 'organizer_cancel' : 'calendar_delete', $declinePlan);
 				if (!$this->db->commit()) {
 					throw new \Sabre\DAV\Exception('Unable to commit the CalDAV event deletion');
 				}
@@ -3394,15 +3417,34 @@ class Dolibarr extends AbstractBackend implements SyncSupport {
 
 		debug_log("getChangesForCalendar( $calendarId , $syncToken , $syncLevel , $limit )");
 
-		if ((int) $syncLevel !== 1 || !$this->_calendarUserExists($calendarId)) {
+		if ((int) $syncLevel !== 1 || !$this->_canReadCalendar($calendarId)) {
 			return null;
 		}
-		$objects = array();
-		foreach ($this->getCalendarObjects((int) $calendarId) as $object) {
-			$objects[(string) $object['uri']] = (string) ($object['etag'] ?? '');
+		$snapshot = $this->_calendarSyncSnapshot((int) $calendarId);
+		if ($snapshot['token'] === null) return null;
+		return $this->syncStore->getChanges('cal', (int) $calendarId, $syncToken, $limit, $snapshot['objects'], $snapshot['token']);
+	}
+
+	/** Reuse a cached inventory only when it belongs to the revision currently being reconciled. */
+	private function _calendarSyncSnapshot($calendarId)
+	{
+		$context = $this->_calendarReadContext($calendarId);
+		$snapshot = $this->syncStore->calendarSnapshot($calendarId, function ($revision) use ($calendarId, $context) {
+			if (!$this->_canReadCalendar($calendarId)) throw new Forbidden('Not allowed to read this calendar.');
+			if ($context !== null && $revision !== null && ($this->calendarSyncTokens[$context] ?? null) !== $revision) {
+				$this->calendarReadCache->forgetContext($context);
+			}
+			$objects = array();
+			foreach ($this->getCalendarObjects($calendarId) as $object) {
+				$objects[(string) $object['uri']] = (string) ($object['etag'] ?? '');
+			}
+			ksort($objects, SORT_STRING);
+			return $objects;
+		});
+		if ($context !== null && $snapshot['token'] !== null && $this->calendarReadCache->getCollection($context) !== null) {
+			$this->calendarSyncTokens[$context] = $snapshot['token'];
 		}
-		ksort($objects, SORT_STRING);
-		return $this->syncStore->getChanges('cal', (int) $calendarId, $syncToken, $limit, $objects);
+		return $snapshot;
 	}
 
 	/**

@@ -7,6 +7,60 @@ if (PHP_SAPI !== 'cli') {
 }
 
 /**
+ * Complete a faster scan between the slower scan's native read and its journal lock.
+ * @param DoliDB $db Isolated fixture database
+ * @param User $actor Native appointment creator
+ * @param User $owner Newly created fixture calendar owner
+ * @param array $createdEvents Appointments to clean up
+ * @return void
+ */
+function calendarJournalRaceLiveChecks($db, $actor, $owner, array &$createdEvents)
+{
+	global $conf;
+	$calendarId = (int) $owner->id;
+	$slow = new \Dolibarr\CDav\SyncStore($db, (int) $conf->entity);
+	$fast = new \Dolibarr\CDav\SyncStore($db, (int) $conf->entity);
+	$id = 0;
+	$uri = '';
+	$scans = 0;
+	// This isolated calendar starts empty. Each scan projects the fixture's real native row.
+	$read = static function () use ($db, &$id, &$uri) {
+		$event = liveRow($db, 'SELECT id FROM '.MAIN_DB_PREFIX.'actioncomm WHERE id = '.$id);
+		return $event ? array($uri => '"fixture-etag"') : array();
+	};
+	$baseline = $slow->calendarSnapshot($calendarId, $read);
+	$snapshot = $slow->calendarSnapshot($calendarId, static function () use ($db, $actor, $calendarId, $fast, $read, &$createdEvents, &$id, &$uri, &$scans) {
+		$inventory = $read();
+		if (++$scans === 1) {
+			$event = new ActionComm($db);
+			$event->type_code = $event->code = 'AC_RDV';
+			$event->label = 'Concurrent calendar enumeration fixture';
+			$event->datep = strtotime('+1 day 09:00');
+			$event->datef = $event->datep + 3600;
+			$event->percentage = -1;
+			$event->userownerid = $calendarId;
+			$event->userassigned = array($calendarId => array('id' => $calendarId));
+			$id = (int) $event->create($actor);
+			liveAssert($id > 0, 'Unable to create the concurrent native appointment');
+			$createdEvents[] = $id;
+			$uri = $id.'-ev-'.getDolGlobalString('CDAV_URI_KEY');
+			$fast->calendarSnapshot($calendarId, $read);
+		}
+		return $inventory;
+	});
+	$changes = $slow->getChanges('cal', $calendarId, $baseline['token'], null, $snapshot['objects'], $snapshot['token']);
+	$journal = liveRow($db, 'SELECT GROUP_CONCAT(operation ORDER BY rowid) AS ops FROM '.MAIN_DB_PREFIX.'cdav_sync_change WHERE entity = '
+		.((int) $conf->entity)." AND scope = 'cal' AND collection_id = ".$calendarId." AND uri = '".$db->escape($uri)."'");
+	liveAssert($scans === 2 && isset($snapshot['objects'][$uri]) && $changes['added'] === array($uri) && !$changes['deleted']
+		&& $journal->ops === 'A', 'An overlapping older inventory reported the new native appointment as deleted');
+	$event = new ActionComm($db);
+	liveAssert($event->fetch($id) > 0 && $event->delete($actor) > 0, 'Unable to remove the isolated appointment');
+	$createdEvents = array_values(array_diff($createdEvents, array($id)));
+	$fast->calendarSnapshot($calendarId, $read);
+	liveOk('Concurrent calendar scans preserve the new native appointment, its single addition and the matching REPORT token');
+}
+
+/**
  * Alternate client languages without editing native data or growing the journal.
  * @param DoliDB $db Isolated native database
  * @param User $actor Fixture DAV user

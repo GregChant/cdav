@@ -14,7 +14,7 @@ require_once __DIR__.'/cdav_transport.lib.php';
 class CdavLib
 {
 	/** Change this value whenever the generated DAV representation changes. */
-	private const CALENDAR_SERIALIZATION_VERSION = '2026-11-organizer-attendee-v14';
+	private const CALENDAR_SERIALIZATION_VERSION = '2026-12-agenda-task-description-v15';
 
 	/** Series ID written by the native Agenda form when saving separate occurrences. */
 	private const AGENDA_SERIES_ID_PATTERN = '^[0-9]{14}$';
@@ -235,6 +235,21 @@ class CdavLib
 			.dol_buildpath('/projet/tasks/task.php?id='.$taskId.'&withproject=1', 2);
 	}
 
+	/** Use the same component kind for DAV properties and the human-readable description. */
+	private function isCalendarTask($row): bool
+	{
+		$source = $row->elem_source ?? 'ev';
+		return $source === 'pt' || ($source === 'ev'
+			&& ((int) ($row->percent ?? -1) !== -1 || trim((string) ($row->datep ?? '')) === ''));
+	}
+
+	/** Native card shared by the URL property and the task description shown in Outlook. */
+	private function agendaOrTaskCardUrl($row): string
+	{
+		if (($row->elem_source ?? 'ev') === 'ev') return dol_buildpath('/comm/action/card.php?id='.(int) $row->id, 2);
+		return dol_buildpath('/projet/tasks/task.php?id='.(int) $row->id.'&withproject='.(int) $row->fk_projet, 2);
+	}
+
 	/**
 	 * Reuse the project-card scope for listing tasks, including private-project roles.
 	 * @return array<int> Native readable project IDs
@@ -350,10 +365,23 @@ class CdavLib
 			'original_subject' => $this->cleanDolibarrText($subject), 'original_location' => $this->cleanDolibarrText($location),
 			'subject_editable' => ($row->elem_source ?? 'ev') !== 'fi', 'location_editable' => ($row->elem_source ?? 'ev') === 'ev',
 			'public_note' => $publicNote, 'note_present' => $note !== '', 'context_present' => $contextText !== '');
-		$prefix = $this->getCalendarDescriptionPrefixForFields(array('note_prefix_fields' => $prefixFields), $subject, $location);
+		$parts = array('note_prefix_fields' => $prefixFields);
+		if ($this->isCalendarTask($row)) {
+			// A client may still echo the appointment heading exported before the upgrade.
+			$parts['legacy_note_prefix_fields'] = $prefixFields;
+			$parts['note_prefix_fields'] = array_replace($prefixFields, array(
+				'heading' => $this->langs->transnoentitiesnoconv('CDavCalendarTodo'),
+				'subject_label' => $this->langs->transnoentitiesnoconv('CDavCalendarTodoSubject'),
+				'location_label' => $this->langs->transnoentitiesnoconv('CDavCalendarTodoLocation'),
+				'card_url' => $this->agendaOrTaskCardUrl($row),
+			));
+		}
+		$prefixes = $this->getCalendarDescriptionPrefixesForFields($parts, $subject, $location);
+		$prefix = $prefixes[0];
+		if (isset($prefixes[1])) $parts['legacy_note_prefix'] = $prefixes[1];
 		$suffix = ($note !== '' && $contextText !== '' ? "\n\n" : '').$contextText;
-		return array('text' => $prefix.$note.$suffix, 'note_prefix' => $prefix, 'note_suffix' => $suffix,
-			'native_note' => (string) $nativeNote, 'notes_editable' => $reference === '', 'note_prefix_fields' => $prefixFields);
+		return $parts + array('text' => $prefix.$note.$suffix, 'note_prefix' => $prefix, 'note_suffix' => $suffix,
+			'native_note' => (string) $nativeNote, 'notes_editable' => $reference === '');
 	}
 
 	/**
@@ -374,9 +402,21 @@ class CdavLib
 		$location = !empty($fields['location_editable']) ? $this->cleanDolibarrText($location) : $fields['original_location'];
 		if ($subject !== '') $lines[] = $fields['subject_label'].' : '.$subject;
 		if ($location !== '') $lines[] = $fields['location_label'].' : '.$location;
+		if (!empty($fields['card_url'])) $lines[] = $fields['card_url'];
 		if ($fields['public_note'] !== '') $lines[] = ($lines ? "\n" : '').$fields['public_note'];
 		$appointment = $lines || $fields['note_present'] ? $fields['heading']."\n".implode("\n", $lines) : '';
 		return $appointment.($appointment !== '' && ($fields['note_present'] || $fields['context_present']) ? "\n\n" : '');
+	}
+
+	/** Rebuild the current and previously published task headers from trusted native data. */
+	public function getCalendarDescriptionPrefixesForFields(array $parts, $subject, $location): array
+	{
+		$prefixes = array($this->getCalendarDescriptionPrefixForFields($parts, $subject, $location));
+		if (isset($parts['legacy_note_prefix_fields'])) {
+			$legacy = array('note_prefix_fields' => $parts['legacy_note_prefix_fields']);
+			$prefixes[] = $this->getCalendarDescriptionPrefixForFields($legacy, $subject, $location);
+		}
+		return $prefixes;
 	}
 
 	/**
@@ -1356,10 +1396,7 @@ class CdavLib
 			$address[]='';
 			$address[]='';
 
-			if($obj->percent==-1 && trim($obj->datep)!='')
-				$type='VEVENT';
-			else
-				$type='VTODO';
+			$type = $this->isCalendarTask($obj) ? 'VTODO' : 'VEVENT';
 
 			$timezone = date_default_timezone_get();
 
@@ -1369,7 +1406,7 @@ class CdavLib
 			else
 				$caldata.="UID:".$this->escapeICalendarText($obj->sourceuid)."\n";
 			$caldata.="SUMMARY:".$this->cleanAndEscapeICalendarText($obj->label)."\n";
-			$caldata.="URL:".dol_buildpath("/comm/action/card.php?id=".$obj->id, 2)."\n";
+			$caldata.="URL:".$this->agendaOrTaskCardUrl($obj)."\n";
 			$caldata.="LOCATION:".$this->cleanAndEscapeICalendarText($location)."\n";
 			$caldata.="PRIORITY:".$obj->priority."\n";
 			if($obj->fulldayevent)
@@ -1446,10 +1483,7 @@ class CdavLib
 		}
 	   elseif(substr($obj->elem_source,0,1)=='p')		// Project Task  pe/pt
 	   {
-			if($obj->elem_source=='pe')
-				$type='VEVENT';
-			else 	// 'pt'
-				$type='VTODO';
+			$type = $this->isCalendarTask($obj) ? 'VTODO' : 'VEVENT';
 
 			$location = empty($obj->soc_address) ? '' : $this->calendarAddress($obj->soc_address, $obj->soc_zip, $obj->soc_town, $obj->soc_country_label);
 
@@ -1460,7 +1494,7 @@ class CdavLib
 			$summaryPrefix = '['.$this->cleanDolibarrText($obj->proj_title).']';
 			$summary = $summaryPrefix.' '.$this->cleanDolibarrText($obj->label);
 			$caldata.="SUMMARY:".$this->escapeICalendarText(trim($summary))."\n";
-			$caldata.="URL:".dol_buildpath("/projet/tasks/task.php?id=".$obj->id."&withproject=".$obj->fk_projet,2)."\n";
+			$caldata.="URL:".$this->agendaOrTaskCardUrl($obj)."\n";
 			$caldata.="LOCATION:".$this->cleanAndEscapeICalendarText($location)."\n";
 			$caldata.="PRIORITY:".((int) $obj->priority)."\n";
 

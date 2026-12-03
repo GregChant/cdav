@@ -389,7 +389,7 @@ try {
 		'llx_actioncomm_cdav', 'llx_cdav_scheduling', 'llx_cdav_cardmap', 'llx_cdav_attachment',
 		'llx_cdav_vcard', 'llx_cdav_reminder', 'llx_cdav_recurrence',
 		'llx_cdav_sync_collection', 'llx_cdav_sync_state', 'llx_cdav_sync_change',
-		'llx_cdav_schedule_object', 'llx_cdav_managed_attachment',
+		'llx_cdav_schedule_object', 'llx_cdav_managed_attachment', 'llx_cdav_delete_audit', 'llx_cdav_deleted_appointment',
 	) as $table) {
 		liveAssert((bool) $db->DDLInfoTable($table), 'Missing module table '.$table);
 	}
@@ -490,6 +490,7 @@ try {
 
 	liveCardJournalRetention($db, $entity, $testUser, $davBaseUrl, $password, $created['contacts']);
 	require_once __DIR__.'/calendar_read_live_cases.php';
+	calendarJournalRaceLiveChecks($db, $testUser, $limitedUser, $created['events']);
 	calendarLanguageLiveChecks($db, $testUser, $davBaseUrl, $password, $prefix, $created);
 
 	if (($argv[1] ?? '') === '--calendar-clients') {

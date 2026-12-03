@@ -58,7 +58,7 @@ class modCDav extends DolibarrModules
 		// Module description, used if translation string 'ModuleXXXDesc' not found (where XXX is value of numeric property 'numero' of module)
 		$this->description = "Allows caldav and carddav clients to sync with Dolibarr.";
 		// Possible values for version are: 'development', 'experimental', 'dolibarr' or version
-		$this->version = '6.5.5';
+		$this->version = '6.5.8';
 		// Key used in llx_const table to save module status enabled/disabled (where CDAV is value of property name of module in uppercase)
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		// Name of image file used for this module.
@@ -93,6 +93,12 @@ class modCDav extends DolibarrModules
 		// Data directories to create when module is enabled.
 		// Example: this->dirs = array("/mymodule/temp");
 		$this->dirs = array('/cdav');
+		$this->cronjobs = array(array(
+			'label' => 'CDavPurgeDeletionAudit', 'jobtype' => 'method',
+			'class' => '/cdav/class/CDavDeletionAudit.php', 'objectname' => 'Dolibarr\CDav\DeletionAudit',
+			'method' => 'purgeExpired', 'frequency' => 1, 'unitfrequency' => 86400,
+			'status' => 1, 'test' => 'isModEnabled("cdav")',
+		));
 
 		// Config pages. Put here list of php page, stored into mymodule/admin directory, to use to setup module.
 		$this->config_page_url = array('setup.php@cdav');
@@ -265,6 +271,20 @@ class modCDav extends DolibarrModules
 				'position' => 195,
 				'enabled' => 'isModEnabled("cdav") && isModEnabled("agenda") && ('.$bookingMenuAccess.')',
 				'perms' => $bookingMenuAccess,
+				'target' => '',
+				'user' => 0,
+			);
+			$this->menu[$r++] = array(
+				'fk_menu' => 'fk_mainmenu='.$mainmenu,
+				'type' => 'left',
+				'titre' => 'CDavDeletedAppointments',
+				'mainmenu' => $mainmenu,
+				'leftmenu' => 'cdavdeletedappointments',
+				'url' => '/cdav/admin/deleted_appointments.php?mainmenu='.$mainmenu.'&amp;leftmenu=cdavdeletedappointments',
+				'langs' => 'cdav@cdav',
+				'position' => 196,
+				'enabled' => 'isModEnabled("cdav") && isModEnabled("agenda") && $user->admin',
+				'perms' => '$user->admin',
 				'target' => '',
 				'user' => 0,
 			);

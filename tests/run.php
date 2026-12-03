@@ -296,4 +296,45 @@ truthy(strpos($cardMapSchema, 'UNIQUE KEY uk_cdav_cardmap_uri (entity, object_ty
 truthy(strpos($cardMapSchema, 'UNIQUE KEY uk_cdav_cardmap_uid (entity, object_type, sourceuid_hash)') !== false,
 	'CardDAV UID conflicts must be enforced atomically');
 
+// Use the real native ActionComm fetch path with a failed assignment SELECT.
+// Every query after the failed read is unexpected, including cleanup and writes.
+define('MAIN_DB_PREFIX', 'llx_');
+require_once DOL_DOCUMENT_ROOT.'/core/db/mysqli.class.php';
+class User extends stdClass {}
+function dol_syslog($message, $level = LOG_INFO) {}
+function dol_print_error($db) {}
+$extrafields = (object) array('attributes' => array('actioncomm' => array('loaded' => true)));
+$assignmentDb = new class extends DoliDBMysqli {
+	public int $resourceReads = 0;
+	public function __construct() {}
+	public function query($query, $usesavepoint = 0, $type = 'auto', $result_mode = 0)
+	{
+		if (str_starts_with($query, 'SELECT a.id,') && str_contains($query, ' FROM llx_actioncomm as a ')) {
+			return new class {
+				public int $id = 42;
+				public int $fk_user_action = 7;
+				public function __get($column) { return null; }
+			};
+		}
+		if (str_starts_with($query, 'SELECT ') && str_contains($query, ' FROM llx_actioncomm_resources ')) {
+			$this->resourceReads++;
+			return false;
+		}
+		throw new RuntimeException('Unexpected query during removal with unreadable assignments: '.$query);
+	}
+	public function num_rows($row) { return 1; }
+	public function fetch_object($row) { return $row; }
+	public function free($row = null) {}
+};
+(new ReflectionProperty($calendarBackend, 'db'))->setValue($calendarBackend, $assignmentDb);
+$deferredFiles = array();
+try {
+	invokeParser($calendarBackend, '_detachActionCommFromCalendar', array(42, 7, &$deferredFiles, 'calendar_delete'));
+	throw new RuntimeException('Removal must stop when native event assignments cannot be read');
+} catch (Sabre\DAV\Exception $error) {
+	sameValue('Unable to read the appointment assignments before removal', $error->getMessage(),
+		'An assignment read failure must stop removal before it inspects or modifies dependent objects');
+}
+sameValue(1, $assignmentDb->resourceReads, 'Removal must load the native assignments exactly once');
+
 fwrite(STDOUT, "All CDav regression tests passed.\n");

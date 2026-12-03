@@ -314,6 +314,10 @@ print '<tr class="liste_titre"><td align="center" colspan="2">'.$langs->trans('C
 print '<tr><td><strong>'.$langs->trans('CDavProtectNativeEvents').'</strong><br>'.$langs->trans('CDavProtectNativeEventsHelp').'</td>';
 print '<td>'.$form->selectyesno('CDAV_PROTECT_NATIVE_EVENTS', $CDAV_PROTECT_NATIVE_EVENTS, 1).'</td></tr>';
 print '<tr><td colspan="2">'.$langs->trans('CDavContactBusinessProtectionHelp').'</td></tr>';
+if (isModEnabled('agenda') && empty($user->socid)) {
+	print '<tr><td colspan="2"><a href="'.dol_escape_htmltag(dol_buildpath('/cdav/admin/deleted_appointments.php', 1)).'">'
+		.$langs->trans('CDavDeletedAppointments').'</a></td></tr>';
+}
 
 print '<tr class="liste_titre"><td align="center" colspan="2">'.$langs->trans('CDavAdvancedDavFeatures').'</td></tr>';
 $yesNoSettings = array(
