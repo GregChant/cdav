@@ -39,7 +39,7 @@ dans le [rapport de validation](validation-reservation-rdv.md). Les autres
 SGBD restent hors de cette matrice.
 Respecter également les prérequis de la version Dolibarr installée.
 
-## Configurer un collaborateur
+## Créer un calendrier de réservation
 
 **Agenda → Rendez-vous en ligne** et **Outils → Rendez-vous en ligne** ouvrent
 la même page. Après une mise à jour, réactiver CDav pour que Dolibarr enregistre
@@ -53,42 +53,53 @@ pouvoir lire et modifier ses événements Agenda. Il peut alors régler ses
 horaires, créer ses profils, copier, renouveler et révoquer leurs liens. Le
 bouton de la configuration du module reste disponible pour l’administrateur.
 
-1. Sélectionner un utilisateur interne actif. Il doit posséder les droits natifs
-   de lecture et de création de ses événements Agenda. Le collaborateur peut
-   rester non administrateur.
-2. Choisir son fuseau horaire, la durée des rendez-vous et l'espacement des heures
-   de début proposées.
-3. Saisir ses plages hebdomadaires, avec jusqu'à deux plages par jour dans
-   l'interface. Laisser les deux heures vides pour fermer une plage ; les deux
-   bornes d'une plage appartiennent au même jour et les plages ne se chevauchent
-   pas.
-4. Régler les marges, le préavis et l'horizon, puis enregistrer le profil avec
-   **Autoriser les réservations pour ce collaborateur** activé.
-5. Activer **Activer la réservation publique**. L'activation globale et celle du
-   profil sont toutes deux nécessaires.
-6. Utiliser **Créer le lien public**, puis **Copier le lien**.
+1. Si vous gérez les calendriers de l’équipe, choisissez le collaborateur concerné.
+   Cliquez sur **Nouveau calendrier**. Pour un premier calendrier, le formulaire
+   de création s’affiche directement.
+2. Saisissez le **Nom du calendrier** que vos clients verront, par exemple
+   « Consultation de suivi ». Choisissez la **Durée du rendez-vous** puis la
+   **Pause après chaque rendez-vous**. La liste propose aussi des rendez-vous
+   de 4 h ou 8 h. Pour saisir par exemple 3 h 15, choisissez **Autre durée…**
+   et renseignez les heures et les minutes. **Autre pause…** fonctionne de la
+   même façon. Les heures de départ sont calculées
+   automatiquement. Avec 45 minutes de rendez-vous et 15 minutes de pause,
+   une plage ouverte à 9 h propose un premier rendez-vous de 9 h à 9 h 45,
+   puis un autre à 10 h si l’agenda est libre.
+3. Vérifiez le fuseau horaire et les jours ouverts. Le calendrier propose
+   initialement du lundi au vendredi, de 9 h à 12 h et de 13 h à 17 h.
+   Décochez un jour pour le fermer. Pour reporter les mêmes horaires sur
+   plusieurs jours ouverts, utilisez **Réutiliser les horaires d’un jour**.
+4. Laissez **Accepter les réservations** activé et cliquez sur **Créer le calendrier**.
+   Dans **Lien public de réservation**, cliquez sur **Créer le lien public**.
+   Quand le statut indique **Lien actif**, utilisez **Voir la page client**
+   pour vérifier le résultat ou **Copier le lien** pour l’envoyer.
+
+Si la réservation en ligne est désactivée pour toute l’équipe, l’administrateur
+peut l’activer dans le réglage de réservation publique commun à tous les
+calendriers. Le délai minimum, les limites de
+dates et les réservations groupées se règlent au besoin dans **Règles de réservation**.
 
 | Réglage | Valeur initiale | Plage acceptée |
 |---|---|---|
 | Durée du rendez-vous ou du créneau de base | 30 minutes | 5 à 480 minutes |
-| Espacement des débuts proposés | 30 minutes | 5 à 240 minutes |
-| Marge avant / après | 0 / 0 minute | 0 à 240 minutes chacune |
+| Pause après chaque rendez-vous | 0 minute | 0 à 240 minutes |
+| Espacement des départs | Automatique | Durée du rendez-vous + pause |
+| Intervalle personnalisé entre les départs | Selon le calendrier | 5 à 240 minutes |
+| Temps de préparation avant le rendez-vous (mode personnalisé) | 0 minute | 0 à 240 minutes |
 | Préavis minimum | 1 440 minutes, soit 1 jour | 0 à 43 200 minutes ou 0 à 30 jours |
 | Horizon de réservation | 60 jours | 1 à 180 jours ou 1 à 6 mois calendaires |
 | Regrouper des créneaux consécutifs | Non | Autorisation indépendante par profil |
 | Réserver des plages séparées ou plusieurs jours | Non | Autorisation indépendante par profil |
 
-Chaque collaborateur peut disposer de plusieurs profils nommés. Choisir
-**Nouveau profil**, renseigner son nom et ses réglages, puis enregistrer et créer
-son lien. Pour modifier un profil existant, le sélectionner dans la liste.
-Chaque profil garde son état, ses horaires, ses permissions et son lien propres ;
-renouveler ou révoquer un lien ne modifie pas les autres profils. Le nom du profil
-est visible sur sa page publique. Tous consultent l'agenda du même collaborateur :
-une réservation sur un profil occupe aussi les autres profils de cette personne.
+Pour modifier un calendrier existant, sélectionnez-le dans la liste du
+collaborateur. Chaque calendrier possède ses propres horaires, ses règles et son
+lien. Tous consultent l’agenda du même collaborateur. Une réservation sur l’un
+de ses calendriers occupe donc le même créneau sur les autres. Chaque calendrier
+applique sa propre pause quand il propose les départs entre ces rendez-vous.
 
 ### Période de validité facultative
 
-Les dates **Début de validité** et **Fin de validité** limitent les dates des
+Les dates du premier et du dernier jour réservables limitent les dates des
 rendez-vous proposés, dans le fuseau du collaborateur. Les deux jours sont
 inclus : la même date aux deux bornes ouvre une seule journée, et deux dates
 peuvent définir une semaine ou une période plus longue.
@@ -107,7 +118,8 @@ les mêmes limites, vérifiées à nouveau au moment de confirmer.
 
 ### Tiers et projet facultatifs
 
-Le champ **Tiers lié** est facultatif. Après l'avoir choisi, utiliser
+Ouvrir **Lier un tiers ou un projet** pour associer les rendez-vous à un tiers.
+Après avoir choisi le tiers, utiliser
 **Afficher les projets du tiers**, puis choisir éventuellement un projet.
 Cet affichage conserve les réglages saisis sans enregistrer le profil.
 Un projet doit être ouvert, appartenir au tiers sélectionné et à l'entité
@@ -140,11 +152,24 @@ L'horizon en mois conserve le jour et l'heure locaux, en ramenant le jour au
 dernier jour valide du mois d'arrivée : six mois après le 31 août donnent le
 28 ou 29 février. Les anciens profils exprimés en jours conservent leur unité.
 
-Une durée de 60 minutes avec un pas de 30 minutes peut proposer 9 h et 9 h 30 :
-chaque proposition doit disposer d'une heure complète. Les marges encadrent
-chaque occupation et chaque nouveau rendez-vous. Avec 10 minutes avant et
-15 minutes après, il faut donc 25 minutes entre deux rendez-vous. Les marges
-doivent aussi tenir dans la plage d'ouverture.
+### Personnaliser les heures de départ
+
+Un nouveau calendrier espace les départs selon la durée du rendez-vous et la
+pause choisie. La pause peut se poursuivre pendant la fermeture de midi ou
+après la fin de la journée. Avec des horaires de 8 h à 12 h et de 13 h à 17 h,
+deux rendez-vous de 4 h restent possibles avec 15 minutes de pause entre eux.
+Pour proposer des départs à intervalles fixes ou réserver du
+temps avant chaque rendez-vous, ouvrez **Personnaliser les heures de départ**
+et choisissez **Intervalle personnalisé**. Les calendriers créés avant
+l’ajout du mode automatique utilisent ce réglage avec leurs valeurs existantes.
+Pour leur appliquer le calcul basé sur la durée et la pause, cliquez sur
+**Passer au calcul automatique**, puis enregistrez le calendrier.
+
+Avec une durée de 60 minutes et un intervalle personnalisé de 30 minutes,
+les clients peuvent choisir entre 9 h et 9 h 30 tant que l’heure complète est
+libre. Avec 10 minutes de préparation et 15 minutes de pause, il faut au moins
+25 minutes entre deux rendez-vous. La préparation, le rendez-vous et la pause
+doivent tenir dans la même plage d’ouverture.
 
 Par exemple, un RDV de 240 minutes avec 60 minutes avant et après nécessite au
 moins 360 minutes continues. Des plages 07:00–12:00 et 13:00–17:00 ne conviennent
@@ -268,11 +293,15 @@ et `0600` pour le fichier. Les liens publics continuent à fonctionner si ce
 fichier est indisponible. Lorsque le stockage privé est de nouveau accessible,
 un administrateur peut rattacher les URL qu'il possède encore.
 
-Renouveler le lien invalide le précédent et les anciens formulaires associés.
-**Révoquer le lien et désactiver le profil** retire sa publication sans supprimer
-les rendez-vous déjà créés. Réactiver ensuite le profil nécessite de générer un
-nouveau lien. La désactivation globale interrompt les nouvelles réservations de
-tous les profils ; elle ne remplace pas la révocation de leurs liens.
+Pour suspendre temporairement les réservations, désactivez **Accepter les
+réservations** et enregistrez le calendrier. La même adresse redevient
+utilisable à sa réactivation.
+
+Pour changer définitivement l’adresse, ouvrez **Remplacer ou supprimer le lien**.
+**Remplacer le lien** crée une nouvelle adresse à transmettre aux clients et rend
+l’ancienne inutilisable. **Supprimer le lien et désactiver le calendrier** retire
+la publication et conserve les rendez-vous déjà pris. Pour rouvrir ce calendrier,
+réactivez-le, puis créez un nouveau lien.
 
 La page peut être partagée par lien depuis un site ou une signature. Sa
 protection interdit l'affichage dans une iframe. Elle charge ses ressources

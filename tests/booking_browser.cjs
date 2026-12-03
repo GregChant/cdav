@@ -45,7 +45,7 @@ async function requireNativeProjectSelector(page, form, phase) {
   if (await selector.count() === 1) return selector;
   // Capture only the project row of the authenticated fake fixture. Login
   // pages, hidden credentials, public links and executable scripts are excluded.
-  const row = form.locator('label[for=project_id]').locator('xpath=ancestor::tr[1]');
+  const row = form.locator('label[for=project_id]').locator('..');
   if (output && new URL(page.url()).pathname.endsWith('/admin/booking.php')
     && await page.locator('input[type=password]').count() === 0 && await row.count() === 1) {
     for (const value of await page.locator('input[name=token], input[name=request]').evaluateAll(inputs => inputs.map(input => input.value))) {
@@ -77,6 +77,27 @@ async function follow(page, action, expected = 200) {
   const [response] = await Promise.all([page.waitForNavigation({waitUntil: 'domcontentloaded'}), action()]);
   check(response && response.status() === expected, 'Navigation status ' + (response ? response.status() : 'missing'));
   return response;
+}
+
+async function openSettings(page, selector) {
+  const section = page.locator(selector);
+  if (await section.getAttribute('open') === null) await section.locator(':scope > summary').click();
+}
+
+async function setBookingMinutes(page, field, minutes) {
+  const preset = page.locator('#' + field + '-preset');
+  const value = String(minutes);
+  if (await preset.isVisible()) {
+    if (await preset.locator('option[value="' + value + '"]').count()) {
+      await preset.selectOption(value);
+      return;
+    }
+    await preset.selectOption('custom');
+    await page.locator('#' + field + '-hours').fill(String(Math.floor(minutes / 60)));
+    await page.locator('#' + field + '-minutes').fill(String(minutes % 60));
+    return;
+  }
+  await page.locator('input[name=' + field + ']').fill(value);
 }
 
 async function checkNativeAdministrationError(page, message) {
@@ -405,7 +426,7 @@ async function checkBranding(page) {
     check(response.status() === 200, 'Browser native admin GET');
     check(await admin.locator('select[name=CDAV_BOOKING_ENABLED]').count() === 1, 'Native global setting rendered');
     check(await admin.locator('label[for=owner_id]').textContent() === 'Collaborateur', 'Native administration uses the collaborator label');
-    check(await admin.locator('select[name=profile_id]').inputValue() === String(fixture.profile_id), 'The administration selects the requested named profile');
+    check(await admin.locator('#booking-calendars a[aria-current=page]').getAttribute('data-profile-id') === String(fixture.profile_id), 'The administration selects the requested named profile');
     check(await admin.locator('input[name=weekly_1_0_start]').inputValue() === '09:00', 'Native professional profile rendered');
     check(await admin.locator('select[name=allow_contiguous]').inputValue() === '0'
       && await admin.locator('select[name=allow_split]').inputValue() === '0', 'Both extended booking modes default to disabled');
@@ -438,26 +459,61 @@ async function checkBranding(page) {
     await capture(admin, 'booking-ui-admin-profile.png');
     results.push({case: 'Native admin browser', http: response.status(), profileLoaded: true});
 
-    async function createNamedProfile(label, duration, linkBusiness) {
-      await admin.goto(fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=0');
-      check(await admin.locator('select[name=profile_id]').inputValue() === '0', 'New profile remains an explicit independent selection');
+    async function createNamedProfile(label, duration, linkBusiness, breakMinutes = 0) {
+      await follow(admin, () => admin.locator('#booking-calendars a[data-profile-id="0"]').click());
+      check(await admin.locator('#booking-calendars a[aria-current=page]').getAttribute('data-profile-id') === '0', 'New profile remains an explicit independent selection');
       const form = admin.locator('form:has(input[name=action][value=save_profile])');
+      check(await form.locator('#profile_label').isVisible() && await form.locator('#duration-preset').isVisible()
+        && await form.locator('input[name=step]').isHidden(), 'A new profile shows name and duration before advanced scheduling rules');
       await form.locator('#profile_label').fill(label);
       await form.locator('select[name=profile_enabled]').selectOption('1');
       await form.locator('select[name=timezone]').selectOption('Europe/Zurich');
-      await form.locator('input[name=duration]').fill(String(duration));
-      await form.locator('input[name=notice]').fill('0');
-      for (const day of [6, 7]) {
-        for (const [range, start, end] of [[0, '09:00', '12:00'], [1, '13:00', '17:00']]) {
-          await form.locator('input[name=weekly_' + day + '_' + range + '_start]').fill(start);
-          await form.locator('input[name=weekly_' + day + '_' + range + '_end]').fill(end);
-        }
+      if (breakMinutes) {
+        await setBookingMinutes(form, 'duration', 195);
+        check(await form.locator('#duration').inputValue() === '195'
+          && (await form.locator('#booking-timing-example').textContent()).includes('12:15'),
+          'A custom 3 h 15 appointment updates the preview directly from separate hour and minute fields');
       }
+      await setBookingMinutes(form, 'duration', duration);
+      await setBookingMinutes(form, 'buffer_after', breakMinutes);
+      if (breakMinutes) {
+        const example = await form.locator('#booking-timing-example').textContent();
+        check(['09:00', '09:45', '10:00'].every(time => example.includes(time)),
+          'The live example shows a 45-minute appointment, its 15-minute break and the next start');
+      }
+      await openSettings(admin, '#booking-rules');
+      await form.locator('input[name=notice]').fill('0');
+      check(!await form.locator('#booking-day-6').isChecked() && !await form.locator('#booking-day-7').isChecked(),
+        'A new profile keeps weekends closed');
+      check(await form.locator('#booking-hours-summary').isVisible() && await form.locator('#booking-day-7').isHidden(),
+        'A new calendar summarizes its working week before opening the daily time editor');
+      await openSettings(admin, '#booking-hours-editor');
+      await form.locator('#booking-day-7').check();
+      await openSettings(admin, '#booking-copy-hours');
+      await form.locator('#booking-copy-day').selectOption('1');
+      await form.locator('#booking-apply-hours').click();
+      check(await form.locator('input[name=weekly_7_1_start]').inputValue() === '13:00',
+        'Copying Monday to open days includes the afternoon availability on Sunday');
+      check(!await form.locator('#booking-day-6').isChecked() && await form.locator('#weekly_6_0_start').isDisabled(),
+        'Copying hours skips closed days and leaves them out of the submitted schedule');
+      await form.locator('#booking-day-6').check();
+      await form.locator('#booking-apply-hours').click();
+      await form.locator('#booking-remove-7-1').click();
+      check(await form.locator('input[name=weekly_7_1_start]').isHidden(), 'Removing a range keeps its day open');
+      await form.locator('#booking-add-range-7').click();
+      const afternoon = form.locator('#weekly_7_1_start');
+      const closing = form.locator('#weekly_7_1_end');
+      await afternoon.fill('11:00');
+      await closing.fill('17:00');
+      check(await closing.evaluate(input => !input.validity.valid), 'Overlapping periods explain the issue before saving');
+      await afternoon.fill('13:00');
+      check(await closing.evaluate(input => input.validity.valid), 'Correcting the overlap clears its local validation');
       if (linkBusiness && fixture.thirdparty_id) {
-        const profilesBefore = await admin.locator('select[name=profile_id] option').count();
+        await openSettings(admin, '#booking-business');
+        const profilesBefore = await admin.locator('#booking-calendars a[data-profile-id]').count();
         await form.locator('select[name=thirdparty_id]').selectOption(String(fixture.thirdparty_id));
         await follow(admin, () => form.locator('button[name=refresh_projects]').click());
-        check(await admin.locator('select[name=profile_id] option').count() === profilesBefore,
+        check(await admin.locator('#booking-calendars a[data-profile-id]').count() === profilesBefore,
           'Refreshing the native third-party projects does not create a profile');
         check(await form.locator('#profile_label').inputValue() === label
           && await form.locator('input[name=duration]').inputValue() === String(duration),
@@ -468,7 +524,7 @@ async function checkBranding(page) {
       await follow(admin, () => form.locator('button.button-save').click());
       const id = Number(await form.locator('input[name=profile_id]').inputValue());
       check(id > 0 && id !== fixture.profile_id
-        && await admin.locator('select[name=profile_id]').inputValue() === String(id),
+        && await admin.locator('#booking-calendars a[aria-current=page]').getAttribute('data-profile-id') === String(id),
         'Saving a new calendar selects its stable independent profile identifier');
       check(await form.locator('#profile_label').inputValue() === label
         && await form.locator('input[name=duration]').inputValue() === String(duration), 'The selected profile retains its own name and duration');
@@ -483,10 +539,19 @@ async function checkBranding(page) {
       await admin.goto(fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=' + id);
       check(await admin.locator('#booking_public_link').inputValue() === link,
         'The URL for a newly published profile remains visible on a separate GET request');
+      if (breakMinutes) {
+        const customer = new URL(link);
+        customer.searchParams.set('format', 'json');
+        customer.searchParams.set('date', fixture.validity_date);
+        const {slots} = await (await desktop.request.get(customer.href)).json();
+        check(slots.length >= 2 && slots[0].end - slots[0].start === duration * 60
+          && slots[1].start - slots[0].end === breakMinutes * 60,
+          'The public schedule has the same appointment duration and break as the administrator preview');
+      }
       return {id, label, duration, link};
     }
 
-    const namedFirst = await createNamedProfile(fixture.secondary_profile_label, 60, true);
+    const namedFirst = await createNamedProfile(fixture.secondary_profile_label, 45, true, 15);
     const namedSecond = await createNamedProfile(fixture.tertiary_profile_label, 90, false);
     check(namedFirst.id !== namedSecond.id, 'Two profiles of the same collaborator have different stable identifiers');
     const namedPage = await desktop.newPage();
@@ -517,6 +582,7 @@ async function checkBranding(page) {
           options.map(option => Number(option.value)).filter(value => value > 0).sort((left, right) => left - right));
         check(JSON.stringify(offered) === JSON.stringify(openIds),
           'The native project selector offers only open projects of the selected company, including global search mode ' + searchMode);
+        await openSettings(admin, '#booking-business');
         const select2 = admin.locator('#select2-project_id-container');
         check(await select2.isVisible(), 'The filtered native project list retains its Select2 widget');
         await select2.click();
@@ -535,7 +601,7 @@ async function checkBranding(page) {
       for (const forgedId of [fixture.draft_project_id, fixture.closed_project_id, fixture.other_project_id]) {
         await admin.goto(projectAdminUrl);
         const before = nativeFixture('profile_snapshot', namedFirst.id);
-        await projectForm().locator('input[name=duration]').fill('83');
+        await setBookingMinutes(projectForm(), 'duration', 83);
         await projectForm().locator('select[name=project_id]').evaluate((select, value) => {
           select.appendChild(new Option('Forged inaccessible project', String(value), true, true));
           select.value = String(value);
@@ -589,6 +655,7 @@ async function checkBranding(page) {
         'Saving an empty filtered selector without explicit consent cannot silently detach its original project');
       await checkNativeAdministrationError(admin, 'An implicit project detachment produces a native administration error');
       await admin.goto(projectAdminUrl);
+      await openSettings(admin, '#booking-business');
       await projectForm().locator('select[name=project_id]').selectOption(String(fixture.replacement_project_id));
       await follow(admin, () => projectForm().locator('button.button-save').click());
       check(nativeFixture('profile_snapshot', namedFirst.id).project_id === fixture.replacement_project_id
@@ -599,6 +666,7 @@ async function checkBranding(page) {
 
       nativeFixture('open_project');
       await admin.goto(projectAdminUrl);
+      await openSettings(admin, '#booking-business');
       await projectForm().locator('select[name=project_id]').selectOption(String(fixture.project_id));
       await follow(admin, () => projectForm().locator('button.button-save').click());
       nativeFixture('close_project');
@@ -611,6 +679,7 @@ async function checkBranding(page) {
       check((await desktop.request.get(profileUrl.href)).status() === 200, 'An explicitly cleared profile can book against its company without a project');
       nativeFixture('open_project');
       await admin.goto(projectAdminUrl);
+      await openSettings(admin, '#booking-business');
       await projectForm().locator('select[name=project_id]').selectOption(String(fixture.project_id));
       await follow(admin, () => projectForm().locator('button.button-save').click());
       check(nativeFixture('profile_snapshot', namedFirst.id).project_id === fixture.project_id,
@@ -622,13 +691,23 @@ async function checkBranding(page) {
     await checkNamedProfile(namedFirst);
     await checkNamedProfile(namedSecond);
     await admin.goto(fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=' + namedFirst.id);
-    await admin.locator('form:has(input[name=action][value=save_profile]) input[name=duration]').fill('75');
-    await follow(admin, () => admin.locator('button.button-save').click());
+    const basicAdmin = await browser.newContext({javaScriptEnabled: false, storageState: await desktop.storageState()});
+    const basicPage = await basicAdmin.newPage();
+    await basicPage.goto(admin.url());
+    const basicForm = basicPage.locator('#booking-profile');
+    await basicForm.locator('input[name=duration]').fill('75');
+    await follow(basicPage, () => basicForm.locator('button.button-save').click());
+    check(await basicForm.locator('#weekly_7_1_start').inputValue() === '13:00'
+      && await basicForm.locator('#notice').inputValue() === '0',
+    'A browser without JavaScript saves the calendar while preserving hidden settings and weekly hours');
+    await basicAdmin.close();
+    await admin.reload();
     await checkNamedProfile(namedFirst, 75);
     await checkNamedProfile(namedSecond);
     await page.goto(publicUrl(fixture.date));
     check(await page.locator('#booking-profile-name').textContent() === fixture.profile_label
       && await page.getByRole('radio').count() > 0, 'Editing another profile preserves the initial profile and publication key');
+    await openSettings(admin, '#booking-link-options');
     await follow(admin, () => admin.locator('button[name=action][value=rotate_token]').click());
     const renewedLink = await admin.locator('#booking_public_link').inputValue();
     secrets.add(new URL(renewedLink).searchParams.get('key'));
@@ -640,6 +719,7 @@ async function checkBranding(page) {
     await checkNamedProfile(namedSecond);
     await admin.goto(fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=' + namedSecond.id);
     check(await admin.locator('#booking_public_link').inputValue() === namedSecond.link, 'Switching profiles reveals only that profile’s active URL');
+    await openSettings(admin, '#booking-link-options');
     await follow(admin, () => admin.locator('button[name=action][value=disable_profile]').click());
     check(await admin.locator('#booking_public_link, #booking_existing_link').count() === 0,
       'A revoked profile has no URL left to copy or reattach');
@@ -650,9 +730,11 @@ async function checkBranding(page) {
     async function saveValidity(from, until, refresh = false) {
       await admin.goto(fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=' + namedFirst.id);
       const form = admin.locator('form:has(input[name=action][value=save_profile])');
+      await openSettings(admin, '#booking-rules');
       await form.locator('#valid_from').fill(from);
       await form.locator('#valid_until').fill(until);
       if (refresh && fixture.thirdparty_id) {
+        await openSettings(admin, '#booking-business');
         await follow(admin, () => form.locator('button[name=refresh_projects]').click());
         check(await form.locator('#valid_from').inputValue() === from && await form.locator('#valid_until').inputValue() === until,
           'Refreshing native projects preserves both optional validity fields before saving');
@@ -701,11 +783,11 @@ async function checkBranding(page) {
       && !await namedPage.locator('#booking-date').isDisabled(), 'Clearing both dates restores unlimited profile validity within the existing horizon');
     results.push({case: 'Optional validity bounds and unlimited profile', weekBounds: true, independentStart: true, independentEnd: true, bothCleared: true});
 
-    const profileOptionCount = await admin.locator('select[name=profile_id] option').count();
+    const profileOptionCount = await admin.locator('#booking-calendars a[data-profile-id]').count();
     const absentProfile = await admin.goto(fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=2147483647');
     check(absentProfile.status() === 404, 'An unknown explicit admin profile identifier fails with 404');
     await admin.goto(fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=' + fixture.profile_id);
-    check(await admin.locator('select[name=profile_id] option').count() === profileOptionCount,
+    check(await admin.locator('#booking-calendars a[data-profile-id]').count() === profileOptionCount,
       'Reading an unknown profile does not silently create an additional calendar');
     await capture(admin, 'booking-ui-admin-multiple-profiles.png');
     results.push({case: 'Two independent named profiles for one collaborator', profilesCreated: 2,
@@ -717,10 +799,14 @@ async function checkBranding(page) {
       const step = settings.step || 30;
       const morningStart = settings.morningStart || '09:00';
       await admin.goto(fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=' + fixture.profile_id);
+      await openSettings(admin, '#booking-rules');
       await admin.locator('select[name=allow_contiguous]').selectOption(contiguous ? '1' : '0');
       await admin.locator('select[name=allow_split]').selectOption(split ? '1' : '0');
-      await admin.locator('input[name=duration]').fill(String(duration));
+      await setBookingMinutes(admin, 'duration', duration);
+      await openSettings(admin, '#booking-spacing-options');
+      await admin.locator('#booking-spacing-custom').check();
       await admin.locator('input[name=step]').fill(String(step));
+      await openSettings(admin, '#booking-hours-editor');
       for (let day = 1; day <= 7; day++) {
         await admin.locator('input[name=weekly_' + day + '_0_start]').fill(morningStart);
       }

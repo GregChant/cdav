@@ -41,6 +41,9 @@ class BookingAvailability
 			if (!is_bool($value)) throw new \InvalidArgumentException('Invalid booking selection permission');
 			$result[$permission] = $value;
 		}
+		$automaticSpacing = array_key_exists('automatic_spacing', $config) ? $config['automatic_spacing'] : false;
+		if (!is_bool($automaticSpacing)) throw new \InvalidArgumentException('Invalid booking spacing mode');
+		if ($automaticSpacing) unset($config['step'], $config['buffer_before']);
 		foreach (array('duration' => array(30, 5, 480), 'step' => array(30, 5, 240),
 			'buffer_before' => array(0, 0, 240), 'buffer_after' => array(0, 0, 240),
 			'notice' => array(1440, 0, 43200), 'horizon' => array($horizonUnit === 'months' ? 6 : 60, 1, $horizonUnit === 'months' ? 6 : 180)) as $key => $rule) {
@@ -50,6 +53,10 @@ class BookingAvailability
 				throw new \InvalidArgumentException('Invalid booking '.$key);
 			}
 			$result[$key] = (int) $value;
+		}
+		if ($automaticSpacing) {
+			$result['step'] = $result['duration'] + $result['buffer_after'];
+			$result['automatic_spacing'] = true;
 		}
 		$defaultWeek = array_fill(1, 5, array(array('09:00', '12:00'), array('13:00', '17:00')));
 		$weekly = $config['weekly'] ?? $defaultWeek;
@@ -161,6 +168,20 @@ class BookingAvailability
 	}
 
 	/**
+	 * Length of a weekly period needed for one appointment at its first possible start.
+	 *
+	 * @param array $config Profile settings
+	 * @return int Minimum uninterrupted opening time in minutes
+	 */
+	public static function minimumWeeklyRangeMinutes(array $config): int
+	{
+		$config = self::validateConfig($config);
+		if (!empty($config['automatic_spacing'])) return $config['duration'];
+		$firstStart = intdiv($config['buffer_before'] + $config['step'] - 1, $config['step']) * $config['step'];
+		return $firstStart + $config['duration'] + $config['buffer_after'];
+	}
+
+	/**
 	 * Check whether weekly hours can fit any start, before calendar or notice rules.
 	 *
 	 * @param array $config Profile settings
@@ -169,8 +190,7 @@ class BookingAvailability
 	public static function hasWeeklySlot(array $config): bool
 	{
 		$config = self::validateConfig($config);
-		$firstStart = intdiv($config['buffer_before'] + $config['step'] - 1, $config['step']) * $config['step'];
-		$required = $firstStart + $config['duration'] + $config['buffer_after'];
+		$required = self::minimumWeeklyRangeMinutes($config);
 		foreach ($config['weekly'] as $ranges) {
 			foreach ($ranges as $range) {
 				if (self::timeMinutes($range[1], true) - self::timeMinutes($range[0], false) >= $required) return true;
@@ -320,9 +340,10 @@ class BookingAvailability
 	 * @param int $end Requested exclusive range end
 	 * @param int $now Current timestamp
 	 * @param int|null $segmentDuration Internal segment duration in seconds
+	 * @param bool $applyMargins Include margins when checking complete appointments or segments
 	 * @return array Available timestamp pairs
 	 */
-	private static function calculateSlots(array $config, array $busy, int $start, int $end, int $now, ?int $segmentDuration = null): array
+	private static function calculateSlots(array $config, array $busy, int $start, int $end, int $now, ?int $segmentDuration = null, bool $applyMargins = true): array
 	{
 		self::validateRange($start, $end);
 		$config = self::validateConfig($config);
@@ -337,8 +358,10 @@ class BookingAvailability
 		if ($start >= $end) return array();
 		$busy = self::mergeIntervals($busy);
 		$duration = $segmentDuration ?? $config['duration'] * 60;
-		$before = $config['buffer_before'] * 60;
-		$after = $config['buffer_after'] * 60;
+		$before = $applyMargins ? $config['buffer_before'] * 60 : 0;
+		$after = $applyMargins ? $config['buffer_after'] * 60 : 0;
+		// In automatic mode lunch and closing time can serve as the break between appointments.
+		$closingMargin = empty($config['automatic_spacing']) ? $after : 0;
 		// Every occupied event reserves its own margins, just like a candidate.
 		// This makes the required gap before + after, regardless of booking order.
 		// Constant expansion preserves the ordering established by mergeIntervals.
@@ -359,11 +382,19 @@ class BookingAvailability
 				$windowStart = self::localTimestamp($day->format('Y-m-d'), $fromMinute, $zone, $offsets);
 				$windowEnd = self::localTimestamp($day->format('Y-m-d'), $toMinute, $zone, $offsets);
 				if ($windowStart === null || $windowEnd === null) continue;
-				for ($minute = $fromMinute; $minute < $toMinute; $minute += $config['step']) {
+				// The automatic cycle is elapsed appointment and break time even on a clock change.
+				$elapsedGrid = !empty($config['automatic_spacing']) && $windowEnd - $windowStart !== ($toMinute - $fromMinute) * 60;
+				$rangeMinutes = $elapsedGrid ? intdiv($windowEnd - $windowStart, 60) : $toMinute - $fromMinute;
+				for ($offset = 0; $offset < $rangeMinutes; $offset += $config['step']) {
+					$minute = $fromMinute + $offset;
+					if ($elapsedGrid) {
+						$localStart = (new DateTimeImmutable('@'.($windowStart + $offset * 60)))->setTimezone($zone);
+						$minute = (int) $localStart->format('H') * 60 + (int) $localStart->format('i');
+					}
 					$from = self::localTimestamp($day->format('Y-m-d'), $minute, $zone, $offsets);
 					if ($from === null || $from < $start) continue;
 					$to = $from + $duration;
-					if ($to > $end || $from - $before < $windowStart || $to + $after > $windowEnd) continue;
+					if ($to > $end || $from - $before < $windowStart || $to + $closingMargin > $windowEnd) continue;
 					$endLocal = (new DateTimeImmutable('@'.$to))->setTimezone($zone);
 					$endMinute = (int) $endLocal->format('H') * 60 + (int) $endLocal->format('i');
 					if (self::localTimestamp($endLocal->format('Y-m-d'), $endMinute, $zone, $offsets) !== $to) continue;
@@ -441,14 +472,13 @@ class BookingAvailability
 		$config = self::validateConfig($config);
 		$selection = self::planSelection($config, $starts);
 		$zone = new DateTimeZone($config['timezone']);
-		$unitConfig = $config;
-		$unitConfig['buffer_before'] = $unitConfig['buffer_after'] = 0;
 		$checkedDays = array();
 		foreach ($selection['starts'] as $start) {
 			$day = (new DateTimeImmutable('@'.$start))->setTimezone($zone)->setTime(0, 0);
 			$key = $day->format('Y-m-d');
 			if (!isset($checkedDays[$key])) {
-				$unitSlots = self::calculateSlots($unitConfig, array(), $day->getTimestamp(), $day->modify('+1 day')->getTimestamp(), $now);
+				// Ignore margins around individual units in a merged appointment, keeping the profile's start grid.
+				$unitSlots = self::calculateSlots($config, array(), $day->getTimestamp(), $day->modify('+1 day')->getTimestamp(), $now, null, false);
 				$checkedDays[$key] = array_fill_keys(array_column($unitSlots, 'start'), true);
 			}
 			if (!isset($checkedDays[$key][$start])) throw new \OutOfBoundsException('A selected booking unit is unavailable');

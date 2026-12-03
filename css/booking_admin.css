@@ -1,0 +1,215 @@
+.booking-admin {
+	--booking-border: var(--colortopbordertitle1, #d5d9df);
+	--booking-muted: color-mix(in srgb, var(--colortext, #252831) 75%, var(--colorbackbody, white));
+	--booking-tint: color-mix(in srgb, var(--colortextlink, #324f75) 7%, var(--colorbackbody, white));
+	max-width: 80rem;
+	margin: .75rem 0 2rem;
+	container-type: inline-size;
+}
+.booking-layout {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-items: start;
+	gap: 1rem;
+}
+.booking-card, .booking-save {
+	min-width: 0;
+	box-sizing: border-box;
+	padding: 1.1rem 1.3rem;
+	border: 1px solid var(--booking-border);
+	border-radius: .65rem;
+	background: var(--colorbackbody, white);
+}
+.booking-admin h2 {
+	font-size: 1.18rem;
+	line-height: 1.4;
+	margin: 0 0 .85rem;
+}
+.booking-admin .booking-editor, .booking-admin #booking-profile {
+	display: grid;
+	min-width: 0;
+	gap: 1rem;
+}
+.booking-fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+	gap: .9rem 1.2rem;
+}
+.booking-field {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: .35rem;
+	min-width: 0;
+}
+.booking-field > label, .booking-owner > label, .booking-save label {
+	font-weight: 600;
+}
+.booking-admin .booking-hint, .booking-admin small, .booking-hours-intro {
+	color: var(--booking-muted);
+	line-height: 1.5;
+}
+.booking-actions, .booking-section-head, .booking-input-unit, .booking-save {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .45rem .7rem;
+}
+.booking-section-head, .booking-save {
+	justify-content: space-between;
+}
+.booking-section-head h2, .booking-admin .button {
+	margin: 0;
+}
+.booking-section-head {
+	margin-bottom: .8rem;
+}
+.booking-admin .button {
+	white-space: normal;
+}
+.booking-admin :is(input, select, .select2-container) {
+	max-width: 100%;
+	box-sizing: border-box;
+}
+.booking-admin input[type=number] {
+	width: 6rem;
+}
+.booking-admin .booking-time-parts input {
+	width: 4.25rem;
+}
+.booking-time-parts label {
+	white-space: nowrap;
+}
+.booking-admin #profile_label, .booking-admin #timezone {
+	width: 100%;
+}
+.booking-admin #profile_label:placeholder-shown:not(:user-invalid):not(:focus) {
+	border-color: var(--booking-border);
+}
+.booking-subgroup {
+	border-top: 1px solid var(--booking-border);
+	margin-top: 1rem;
+	padding-top: 1rem;
+}
+.booking-owner {
+	margin: .25rem 0 .85rem;
+}
+.booking-owner .booking-actions, #booking-global .booking-actions {
+	margin-top: .4rem;
+}
+.booking-owner select, .booking-owner .select2-container {
+	min-width: 0 !important;
+	max-width: 100% !important;
+	width: 100% !important;
+}
+.booking-owner .select2-selection {
+	min-width: 0 !important;
+	max-width: 100% !important;
+}
+#booking-calendars ul {
+	list-style: none;
+	margin: .3rem 0;
+	padding: 0;
+	max-height: 20rem;
+	overflow-y: auto;
+}
+#booking-calendars a {
+	display: block;
+	padding: .5rem .65rem;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	border-inline-start: 3px solid transparent;
+	border-radius: .25rem;
+}
+#booking-calendars a:hover, #booking-calendars a[aria-current=page] {
+	background: var(--booking-tint);
+}
+#booking-calendars a[aria-current=page] {
+	border-color: currentColor;
+	font-weight: 600;
+}
+#booking-calendars a.booking-new {
+	margin-top: .45rem;
+	font-weight: 600;
+}
+.booking-admin .booking-disclosure > summary {
+	cursor: pointer;
+	font-weight: 600;
+	line-height: 1.5;
+}
+.booking-disclosure > summary small {
+	display: block;
+	margin-inline-start: 1rem;
+	font-weight: normal;
+}
+.booking-disclosure[open] > summary {
+	margin-bottom: .85rem;
+}
+.booking-admin .booking-options {
+	padding-block: 0;
+}
+.booking-options > details {
+	padding-block: .9rem;
+}
+.booking-options > details + details, .booking-admin #booking-global {
+	border-top: 1px solid var(--booking-border);
+}
+.booking-admin #booking-global, .booking-card #booking-link-options {
+	margin-top: 1rem;
+	padding-top: .8rem;
+}
+#booking-business .booking-field + .booking-field {
+	margin-top: .8rem;
+}
+.booking-share-link {
+	flex: 1 1 18rem;
+	min-width: 0;
+}
+.booking-share-state {
+	padding: .15rem .6rem;
+	border-radius: 1rem;
+	font-size: .9em;
+	font-weight: 600;
+	background: var(--booking-tint);
+}
+.booking-share-state.is-active {
+	color: #18583c;
+	background: #e3f3e9;
+}
+.booking-admin .booking-wide {
+	grid-column: 1 / -1;
+}
+@container (min-width: 54rem) {
+	.booking-layout {
+		grid-template-columns: minmax(13rem, 1fr) minmax(0, 3.5fr);
+	}
+}
+@container (min-width: 36rem) {
+	.booking-basics {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+@container (max-width: 35.999rem) {
+	.booking-card, .booking-save {
+		padding: .85rem;
+	}
+}
+.booking-timing-example {
+	margin: 0;
+	padding: .7rem .9rem;
+	line-height: 1.6;
+	border-inline-start: 3px solid var(--colortextlink, #324f75);
+	border-radius: .25rem;
+	background: var(--booking-tint);
+}
+.booking-spacing-modes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: .5rem 1rem;
+}
+.booking-admin [hidden] {
+	display: none !important;
+}
+#booking-spacing-options:has(#booking-spacing-auto:checked) .booking-manual-fields {
+	display: none;
+}

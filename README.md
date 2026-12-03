@@ -118,6 +118,12 @@ native public-field visibility preferences. Reactivate CDav once after updating
 to install the technical group-receipt mapping table; profiles and publication
 keys are preserved.
 
+Version 6.6.0 simplifies booking calendar setup. Choose the appointment length
+and the break between appointments to calculate start times automatically.
+The weekly overview groups days with the same hours, and hours can be copied
+to other open days. Existing calendars keep their custom intervals until their
+manager selects automatic spacing.
+
 Version 6.5.9 packages the appointment recovery, calendar sync fixes and task
 descriptions delivered in versions 6.5.6 through 6.5.8.
 

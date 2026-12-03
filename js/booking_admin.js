@@ -7,6 +7,10 @@
 		var unit = document.getElementById('notice_unit');
 		if (!input || !unit || unit.dataset.noticeReady) return;
 		var previous = unit.value;
+		function applyBounds() {
+			input.max = unit.value === 'days' ? '30' : '43200';
+			input.step = unit.value === 'days' ? 'any' : '1';
+		}
 		function changeUnit() {
 			var selected = unit.value;
 			if (selected === previous || !['minutes', 'days'].includes(selected)) return;
@@ -19,10 +23,10 @@
 				}
 				input.value = String(Number(converted.toFixed(10)));
 			}
-			input.max = selected === 'days' ? '30' : '43200';
-			input.step = selected === 'days' ? 'any' : '1';
+			applyBounds();
 			previous = selected;
 		}
+		applyBounds();
 		// The native combobox emits jQuery changes; plain selects use DOM events.
 		if (window.jQuery) window.jQuery(unit).on('change.cdavNotice', changeUnit);
 		else unit.addEventListener('change', changeUnit);
@@ -54,6 +58,25 @@
 	function enhanceBookingAdmin() {
 		enhanceNotice();
 		enhanceCopy();
+		var form = document.getElementById('booking-profile');
+		if (!form) return;
+		var horizon = form.elements.horizon;
+		var unit = form.elements.horizon_unit;
+		function updateHorizon() {
+			horizon.max = unit.value === 'months' ? '6' : '180';
+		}
+		unit.addEventListener('change', updateHorizon);
+		updateHorizon();
+		function updateDates() {
+			form.elements.valid_until.min = form.elements.valid_from.value;
+		}
+		form.elements.valid_from.addEventListener('input', updateDates);
+		updateDates();
+		// Let the browser focus an invalid field even after its section was collapsed.
+		form.addEventListener('invalid', function (event) {
+			var section = event.target.closest('details');
+			if (section) section.open = true;
+		}, true);
 	}
 
 	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', enhanceBookingAdmin, {once: true});

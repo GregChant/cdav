@@ -6,7 +6,7 @@ if (PHP_SAPI !== 'cli') {
 	exit;
 }
 
-/** Booking business regressions A01–A15; no database or HTTP server required. */
+/** Booking business regressions A01–A16; no database or HTTP server required. */
 date_default_timezone_set('Europe/Zurich');
 error_reporting(E_ALL);
 $root = getenv('DOLIBARR_ROOT') ?: dirname(__DIR__, 3).'/core/dolibarr-23.0.4/htdocs';
@@ -536,6 +536,72 @@ foreach (array('2026-03-28 09:00', '2026-10-24 09:00') as $noticeClock) {
 		'A15: one notice day remains twenty-four elapsed hours through both local DST transitions');
 }
 fwrite(STDOUT, "[OK] A15 notice minute/day inputs, lossless display, strict limits, legacy hashes and elapsed-day DST behavior\n");
+
+$manualSpacing = BookingAvailability::validateConfig(array('step' => 7, 'buffer_before' => 20, 'buffer_after' => 15));
+bookingCheck(!array_key_exists('automatic_spacing', $manualSpacing) && $manualSpacing['step'] === 7 && $manualSpacing['buffer_before'] === 20
+	&& $manualSpacing === BookingAvailability::validateConfig($manualSpacing + array('automatic_spacing' => false)),
+	'A16: existing custom settings and the explicit manual mode have identical canonical JSON for signed tickets');
+foreach (array('1', 1, null) as $invalidMode) {
+	bookingThrows(static function () use ($invalidMode) {
+		BookingAvailability::validateConfig(array('automatic_spacing' => $invalidMode));
+	}, 'A16: the automatic spacing mode is a strict boolean');
+}
+$automatic = BookingAvailability::validateConfig(array('automatic_spacing' => true, 'duration' => 60, 'buffer_after' => 15,
+	'step' => '', 'buffer_before' => 1000, 'allow_split' => true, 'notice' => 0,
+	'weekly' => array(1 => array(array('08:00', '12:00'), array('13:00', '17:00')))));
+bookingCheck($automatic['step'] === 75 && $automatic['buffer_before'] === 0 && BookingAvailability::validateConfig($automatic) === $automatic,
+	'A16: duration and break determine automatic spacing independently of hidden manual controls');
+$automaticSlots = BookingAvailability::slots($automatic, array(), $start, $end, $now);
+bookingCheck(bookingHours($automaticSlots) === array('08:00', '09:15', '10:30', '13:00', '14:15', '15:30'),
+	'A16: the cycle starts at opening time and restarts when the lunch break ends');
+$halfDays = array_replace($automatic, array('duration' => 240));
+$halfDaySlots = BookingAvailability::slots($halfDays, array(), $start, $end, $now);
+bookingCheck(BookingAvailability::minimumWeeklyRangeMinutes($halfDays) === 240 && BookingAvailability::hasWeeklySlot($halfDays)
+	&& bookingHours($halfDaySlots) === array('08:00', '13:00')
+	&& BookingAvailability::availableSelection($halfDays, array(), array_column($halfDaySlots, 'start'), $now)['segments'] === $halfDaySlots,
+	'A16: lunch and the end of the day can provide the break after a four-hour appointment');
+$duringLunch = array(array(bookingStamp('2026-11-02 12:10'), bookingStamp('2026-11-02 12:30')));
+bookingCheck(bookingHours(BookingAvailability::slots($halfDays, $duringLunch, $start, $end, $now)) === array('13:00'),
+	'A16: an occupation during lunch can still conflict with the required break after a morning booking');
+$shortLunch = $halfDays;
+$shortLunch['weekly'][1][1] = array('12:05', '16:05');
+$shortLunchSlots = BookingAvailability::slots($shortLunch, array(), $start, $end, $now);
+bookingCheck(bookingHours($shortLunchSlots) === array('08:00', '12:05'), 'A16: either half day is available in an empty agenda');
+bookingThrows(static function () use ($shortLunch, $shortLunchSlots, $now) {
+	BookingAvailability::availableSelection($shortLunch, array(), array_column($shortLunchSlots, 'start'), $now);
+}, 'A16: separate four-hour appointments still need the full fifteen-minute break across working periods');
+$manualHalfDays = array_replace($halfDays, array('automatic_spacing' => false, 'step' => 240));
+bookingCheck(!BookingAvailability::hasWeeklySlot($manualHalfDays)
+	&& BookingAvailability::slots($manualHalfDays, array(), $start, $end, $now) === array(),
+	'A16: existing manual follow-up margins still have to fit within each working period');
+$automaticSelection = BookingAvailability::availableSelection($automatic, array(), array_column($automaticSlots, 'start'), $now);
+bookingCheck($automaticSelection['segments'] === $automaticSlots && $automaticSelection['duration_minutes'] === 360,
+	'A16: all offered units can be confirmed together while the six appointments retain their own duration and breaks');
+$overlappingBreak = array(array(bookingStamp('2026-11-02 10:20'), bookingStamp('2026-11-02 10:25')));
+bookingCheck(bookingHours(BookingAvailability::slots($automatic, $overlappingBreak, $start, $end, $now)) === array('08:00', '13:00', '14:15', '15:30'),
+	'A16: an occupied event in a break blocks starts on both sides of that event');
+bookingThrows(static function () use ($automatic, $overlappingBreak, $automaticSlots, $now) {
+	BookingAvailability::availableSelection($automatic, $overlappingBreak, array($automaticSlots[1]['start']), $now);
+}, 'A16: confirmation rechecks even a conflict entirely within the break after the appointment');
+$noBreak = array_replace($automatic, array('buffer_after' => 0, 'allow_contiguous' => true));
+$paired = BookingAvailability::availableSelection($noBreak, array(), array($automaticSlots[0]['start'], $automaticSlots[0]['end']), $now);
+bookingCheck(count($paired['segments']) === 1 && $paired['duration_minutes'] === 120, 'A16: zero break still permits a continuous booking');
+$extendedCycle = BookingAvailability::validateConfig(array_replace($automatic, array('duration' => 480, 'buffer_after' => 240,
+	'weekly' => array(1 => array(array('00:00', '24:00'))))));
+$extendedSlots = BookingAvailability::slots($extendedCycle, array(), $start, $end, $now);
+bookingCheck($extendedCycle['step'] === 720 && bookingHours($extendedSlots) === array('00:00', '12:00')
+	&& BookingAvailability::availableSelection($extendedCycle, array(), array_column($extendedSlots, 'start'), $now)['segments'] === $extendedSlots,
+	'A16: the longest supported automatic cycle retains its actual twelve-hour interval through confirmation');
+bookingThrows(static function () use ($extendedCycle) {
+	BookingAvailability::validateConfig(array_replace($extendedCycle, array('automatic_spacing' => false)));
+}, 'A16: the manual interval retains its existing limit');
+$dstSunday = bookingStamp('2026-03-29 00:00');
+$dstCycle = array_replace($automatic, array('weekly' => array(7 => array(array('00:00', '06:00')))));
+$dstAutomaticSlots = BookingAvailability::slots($dstCycle, array(), $dstSunday, bookingStamp('2026-03-30 00:00'), $dstSunday);
+bookingCheck(bookingHours($dstAutomaticSlots) === array('00:00', '01:15', '03:30', '04:45')
+	&& BookingAvailability::availableSelection($dstCycle, array(), array_column($dstAutomaticSlots, 'start'), $dstSunday)['segments'] === $dstAutomaticSlots,
+	'A16: automatic spacing keeps the full elapsed break across a forward clock change');
+fwrite(STDOUT, "[OK] A16 automatic appointment spacing, breaks, busy events, confirmation, DST and legacy manual profiles\n");
 
 if (getenv('CDAV_BOOKING_BENCHMARK') === '1') {
 	$load = array();

@@ -14,6 +14,8 @@ for cdav_qa_suite in sync_bootstrap multiget calendar_factorization calendar_rea
 done
 node --check js/booking.js
 node --check js/booking_admin.js
+node --check js/booking_admin_hours.js
+node --check js/booking_admin_timing.js
 node --check tests/booking_browser.cjs
 node tests/booking_selection_js.cjs
 if [[ -n "${CDAV_PHPCS_STANDARD:-}" ]]; then
@@ -23,7 +25,7 @@ if [[ -n "${CDAV_PHPCS_STANDARD:-}" ]]; then
         class/CDavBookingSchema.php class/CDavBookingNotification.php class/CDavBookingPublication.php class/CDavCalendarUid.php public/booking.php lib/cdav_transport.lib.php \
         lib/cdav_bootstrap.inc.php lib/cdav_config.lib.php class/CDavMultiGetReport.php class/CDavCardDAVPlugin.php \
         class/CDavAppointmentStatus.php class/CDavAgendaForm.php class/CDavAgendaProjectForm.php core/triggers/interface_99_modCDav_CDavAppointmentStatus.class.php class/CDavCalendarReadCache.php class/CDavBusinessPolicy.php class/CDavCalendarWritePolicy.php class/CDavInvitationPolicy.php class/CDavCalDAVPlugin.php class/CDavSchedulingPlugin.php \
-        admin/booking.php tpl/booking.tpl.php admin/deleted_appointments.php \
+        admin/booking.php tpl/booking_admin.tpl.php tpl/booking_admin_hours.tpl.php tpl/booking_admin_options.tpl.php tpl/booking_admin_share.tpl.php tpl/booking_admin_timing.tpl.php tpl/booking.tpl.php admin/deleted_appointments.php \
         class/CDavDeletionAudit.php class/CDavDeletedAppointment.php core/triggers/interface_99_modCDav_CDavDeletionAudit.class.php \
         tests/deleted_appointment_form.php tests/deleted_appointment_live_cases.php \
         tests/sync_bootstrap.php tests/multiget.php tests/calendar_factorization.php tests/calendar_read_cost.php tests/carddav_refactoring.php tests/bootstrap.php tests/booking.php tests/booking_projects.php tests/booking_calendar.php tests/booking_multi.php \
