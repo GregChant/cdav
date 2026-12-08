@@ -118,6 +118,12 @@ native public-field visibility preferences. Reactivate CDav once after updating
 to install the technical group-receipt mapping table; profiles and publication
 keys are preserved.
 
+Version 6.8.0 lets administrators set the maximum advance booking period for
+their entity from 1 to 24 calendar months. The default is 12 months. Each booking
+calendar keeps its own window in days or months. Lowering the entity limit
+restricts new reservations while preserving confirmed appointments and saved
+calendar settings.
+
 Version 6.7.0 lets customers book a whole working day in one reservation.
 A calendar open from 09:00 to 12:00 and 13:00 to 17:00 creates two Agenda
 appointments totalling seven hours and leaves lunch free. Calendar managers

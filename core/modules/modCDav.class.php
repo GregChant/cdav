@@ -58,7 +58,7 @@ class modCDav extends DolibarrModules
 		// Module description, used if translation string 'ModuleXXXDesc' not found (where XXX is value of numeric property 'numero' of module)
 		$this->description = "Allows caldav and carddav clients to sync with Dolibarr.";
 		// Possible values for version are: 'development', 'experimental', 'dolibarr' or version
-		$this->version = '6.7.0';
+		$this->version = '6.8.0';
 		// Key used in llx_const table to save module status enabled/disabled (where CDAV is value of property name of module in uppercase)
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		// Name of image file used for this module.
@@ -156,6 +156,7 @@ class modCDav extends DolibarrModules
 			35 => array('CDAV_BOOKING_ENABLED', 'chaine', '0', 'Enable public appointment booking after explicit configuration',0,'current',0),
 			36 => array('CDAV_BOOKING_ALLOW_LOCAL_HTTP', 'chaine', '0', 'Allow loopback HTTP only for isolated public-booking tests',0,'current',0),
 			37 => array('CDAV_PROTECT_NATIVE_EVENTS', 'chaine', '1', 'Protect native Agenda appointments from DAV business-data changes',0,'current',0),
+			38 => array('CDAV_BOOKING_MAX_HORIZON_MONTHS', 'chaine', '12', 'Maximum advance booking window in calendar months for this entity',0,'current',0),
 		);
 
 		// Array to add new pages in new tabs

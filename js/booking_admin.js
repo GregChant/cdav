@@ -63,9 +63,14 @@
 		var horizon = form.elements.horizon;
 		var unit = form.elements.horizon_unit;
 		function updateHorizon() {
-			horizon.max = unit.value === 'months' ? '6' : '180';
+			if (unit.value === horizon.dataset.savedUnit && horizon.valueAsNumber === Number(horizon.dataset.savedValue)) {
+				horizon.max = horizon.dataset.savedValue;
+			} else {
+				horizon.max = unit.value === 'months' ? horizon.dataset.maxMonths : horizon.dataset.maxDays;
+			}
 		}
 		unit.addEventListener('change', updateHorizon);
+		horizon.addEventListener('input', updateHorizon);
 		updateHorizon();
 		function updateDates() {
 			form.elements.valid_until.min = form.elements.valid_from.value;

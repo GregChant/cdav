@@ -387,7 +387,8 @@ try {
 	$admin = new User($db);
 	profilesLiveCheck($row && $admin->fetch((int) $row->rowid) > 0 && $admin->loadRights() >= 0, 'Cannot load isolated native administrator');
 	$GLOBALS['user'] = $admin;
-	foreach (array('CDAV_BOOKING_ENABLED' => '1', 'CDAV_BOOKING_ALLOW_LOCAL_HTTP' => '1', 'MAIN_SECURITY_CSRF_WITH_TOKEN' => '1') as $name => $value) {
+	foreach (array('CDAV_BOOKING_ENABLED' => '1', 'CDAV_BOOKING_ALLOW_LOCAL_HTTP' => '1', 'CDAV_BOOKING_MAX_HORIZON_MONTHS' => '12',
+		'MAIN_SECURITY_CSRF_WITH_TOKEN' => '1') as $name => $value) {
 		$constantSnapshots[$name] = profilesLiveRow('SELECT * FROM '.MAIN_DB_PREFIX."const WHERE name = '".$db->escape($name)."' AND entity = ".$entity);
 		profilesLiveCheck(dolibarr_set_const($db, $name, $value, 'chaine', 0, '', $entity) > 0, 'Cannot configure the disposable profile fixture');
 		$conf->global->$name = $value;

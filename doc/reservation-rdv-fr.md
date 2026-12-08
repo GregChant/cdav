@@ -1,9 +1,8 @@
 # Réservation de rendez-vous avec CDav
 
-CDav 6.3.0 propose un calendrier mensuel de réservation relié directement à
-l'Agenda Dolibarr, avec un horizon réglable jusqu'à six mois. Les clients
-choisissent un jour disponible, puis un ou plusieurs créneaux si le profil
-l'autorise. La confirmation crée les rendez-vous natifs affectés au
+CDav propose un calendrier mensuel de réservation relié directement à
+l'Agenda Dolibarr. Les clients choisissent un jour disponible, puis un ou
+plusieurs créneaux si le profil l'autorise. La confirmation crée les rendez-vous natifs affectés au
 collaborateur et marqués occupés, accessibles depuis ses clients CalDAV.
 
 ## Installer ou mettre à niveau
@@ -76,10 +75,22 @@ bouton de la configuration du module reste disponible pour l’administrateur.
    Quand le statut indique **Lien actif**, utilisez **Voir la page client**
    pour vérifier le résultat ou **Copier le lien** pour l’envoyer.
 
-Si la réservation en ligne est désactivée pour toute l’équipe, l’administrateur
-peut l’activer dans le réglage de réservation publique commun à tous les
-calendriers. Le délai minimum, les limites de
-dates et les réservations groupées se règlent au besoin dans **Règles de réservation**.
+Dans **Agenda → Rendez-vous en ligne → Réservation publique**, l’administrateur
+peut activer le service et régler le **Plafond de réservation de l’équipe (en mois)**.
+Commun à tous les calendriers de l’entité, ce plafond est de **12 mois** par défaut
+et se règle de **1 à 24 mois calendaires**.
+Pour ouvrir les suivis annuels, par exemple, choisissez un plafond de 12 mois puis,
+dans **Règles de réservation** du calendrier de suivi, réglez **Jusqu’à combien de
+temps à l’avance peut-on réserver ?** sur **12 mois**. Un calendrier de consultations
+réglé sur 60 jours continuera à proposer les 60 prochains jours.
+
+Une baisse du plafond limite immédiatement les dates proposées aux clients.
+Les rendez-vous confirmés et le délai enregistré sur chaque calendrier sont conservés.
+Si l’administrateur relève ensuite le plafond, le délai du calendrier s’applique
+de nouveau dans la limite autorisée.
+
+Le délai minimum, les limites de dates et les réservations groupées se règlent
+également dans **Règles de réservation**.
 
 | Réglage | Valeur initiale | Plage acceptée |
 |---|---|---|
@@ -89,7 +100,7 @@ dates et les réservations groupées se règlent au besoin dans **Règles de ré
 | Intervalle personnalisé entre les départs | Selon le calendrier | 5 à 240 minutes |
 | Temps de préparation avant le rendez-vous (mode personnalisé) | 0 minute | 0 à 240 minutes |
 | Préavis minimum | 1 440 minutes, soit 1 jour | 0 à 43 200 minutes ou 0 à 30 jours |
-| Horizon de réservation | 60 jours | 1 à 180 jours ou 1 à 6 mois calendaires |
+| Horizon de réservation | 60 jours, ou moins si le plafond l’impose | De 1 jour au plafond de l’entité, en jours ou en mois |
 | Regrouper des créneaux consécutifs | Non | Autorisation indépendante par profil |
 | Réserver des plages séparées ou plusieurs jours | Non | Autorisation indépendante par profil |
 

@@ -72,7 +72,7 @@ foreach (CDAV_BOOKING_LANGUAGES as $languageCode => $language) {
 	foreach ($langs->tab_translate as $key => $value) {
 		if (str_starts_with($key, 'CDavBooking')) bookingUiAssert(!preg_match('/professionnel|professional/iu', $value), 'All booking labels refer to the collaborator consistently');
 	}
-	foreach (array('slots', 'empty', 'error', 'confirmed', 'malformed', 'invalid-month', 'invalid-days', 'leap-month', 'full-week-month', 'current-day', 'six-month-horizon',
+	foreach (array('slots', 'empty', 'error', 'confirmed', 'malformed', 'invalid-month', 'invalid-days', 'leap-month', 'full-week-month', 'current-day', 'reduced-horizon',
 		'details-malformed', 'details-hostile', 'details-multiline', 'details-oversized',
 		'confirmed-legacy', 'confirmed-details-hostile', 'confirmed-details-malformed',
 		'multi-empty', 'multi-contiguous', 'multi-split', 'multi-both', 'multi-disabled', 'multi-invalid', 'multi-malformed', 'multi-scalar', 'multi-dst', 'confirmed-split',
@@ -192,9 +192,10 @@ foreach (CDAV_BOOKING_LANGUAGES as $languageCode => $language) {
 			$bookingCalendar = array('month' => $today->format('Y-m'), 'previous' => null, 'next' => null,
 				'days' => array($bookingDate => 1));
 		}
-		if ($scenario === 'six-month-horizon') {
-			$bookingProfile['config']['horizon'] = 6;
+		if ($scenario === 'reduced-horizon') {
+			$bookingProfile['config']['horizon'] = 18;
 			$bookingProfile['config']['horizon_unit'] = 'months';
+			$bookingProfile['max_horizon_months'] = 6;
 		}
 		if ($scenario === 'details-malformed') {
 			$bookingValues['subject'] = array('malformed');
@@ -500,11 +501,12 @@ foreach (CDAV_BOOKING_LANGUAGES as $languageCode => $language) {
 		if ($scenario === 'current-day') {
 			bookingUiAssert($xpath->query('//*[@aria-current="date"]')->length === 1, 'Today is announced as the current date exactly once');
 		}
-		if ($scenario === 'six-month-horizon') {
-			$expectedMaximum = (new DateTimeImmutable('@'.\Dolibarr\CDav\BookingAvailability::horizonEnd($bookingProfile['config'], time())))
+		if ($scenario === 'reduced-horizon') {
+			$deadline = \Dolibarr\CDav\BookingAvailability::horizonEnd($bookingProfile['config'], time(), 6);
+			$expectedMaximum = (new DateTimeImmutable('@'.($deadline - 1)))
 				->setTimezone(new DateTimeZone('Europe/Zurich'))->format('Y-m-d');
 			bookingUiAssert($xpath->query('//input[@id="booking-date"]')->item(0)->getAttribute('max') === $expectedMaximum,
-				'The native date field preserves the exact six-calendar-month booking horizon');
+				'The public date field respects the reduced team ceiling on an existing eighteen-month profile');
 		}
 		if (str_starts_with($scenario, 'validity-')) {
 			$dateInput = $xpath->query('//input[@id="booking-date"]')->item(0);

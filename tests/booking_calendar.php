@@ -32,7 +32,7 @@ class BookingCalendarFixture extends \Dolibarr\CDav\BookingService
 	{
 		$this->calls[] = array($start, $end);
 		if ($this->fail) throw new RuntimeException('Native calendar read failed');
-		return \Dolibarr\CDav\BookingAvailability::slots($profile['config'], $this->busy, $start, $end, $now);
+		return \Dolibarr\CDav\BookingAvailability::slots($profile['config'], $this->busy, $start, $end, $now, $profile['max_horizon_months']);
 	}
 }
 
@@ -49,7 +49,7 @@ function calendarCheck($condition, $message)
 
 $zone = new DateTimeZone('Europe/Zurich');
 $now = (new DateTimeImmutable('2026-11-17 12:00', $zone))->getTimestamp();
-$profile = array('owner_id' => 1, 'config' => \Dolibarr\CDav\BookingAvailability::validateConfig(array(
+$profile = array('owner_id' => 1, 'max_horizon_months' => 12, 'config' => \Dolibarr\CDav\BookingAvailability::validateConfig(array(
 	'timezone' => 'Europe/Zurich', 'notice' => 1440, 'horizon' => 6, 'horizon_unit' => 'months',
 	'weekly' => array(1 => array(array('09:00', '10:00')), 3 => array(array('13:00', '15:00'))),
 )));
@@ -113,7 +113,7 @@ try {
 		'Month presentation depends on the profile timezone, not the server timezone');
 } finally { date_default_timezone_set($processZone); }
 
-$windowProfile = array('owner_id' => 1, 'config' => \Dolibarr\CDav\BookingAvailability::validateConfig(array(
+$windowProfile = array('owner_id' => 1, 'max_horizon_months' => 12, 'config' => \Dolibarr\CDav\BookingAvailability::validateConfig(array(
 	'timezone' => 'Europe/Zurich', 'notice' => 0, 'horizon' => 6, 'horizon_unit' => 'months',
 	'weekly' => array_fill(1, 7, array(array('09:00', '10:00'))),
 	'valid_from' => '2026-12-07', 'valid_until' => '2026-12-07',

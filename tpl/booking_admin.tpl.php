@@ -32,7 +32,7 @@ $bookingOwnerUrl = dol_escape_htmltag($bookingPage).'?owner_id='.(int) $bookingO
 			</a>
 		</nav>
 		<?php if ($user->admin) { ?>
-		<details id="booking-global" class="booking-disclosure">
+		<details id="booking-global" class="booking-disclosure" <?php echo $action === 'save_global' && $bookingSaveErrorKey !== '' ? 'open' : '' ?>>
 			<summary id="booking-global-control"><?php echo $bookingText('CDavBookingGlobalSetting') ?>
 				<small><?php echo $bookingText($bookingGlobalEnabled ? 'CDavBookingGlobalOn' : 'CDavBookingGlobalOff') ?></small>
 			</summary>
@@ -41,9 +41,20 @@ $bookingOwnerUrl = dol_escape_htmltag($bookingPage).'?owner_id='.(int) $bookingO
 				<input type="hidden" name="action" value="save_global">
 				<input type="hidden" name="owner_id" value="<?php echo (int) $bookingOwnerId ?>">
 				<input type="hidden" name="profile_id" value="<?php echo (int) $bookingProfileId ?>">
-				<label for="CDAV_BOOKING_ENABLED"><?php echo $bookingText('CDavBookingGlobalEnabled') ?></label>
+				<div class="booking-fields">
+					<div class="booking-field">
+						<label for="CDAV_BOOKING_ENABLED"><?php echo $bookingText('CDavBookingGlobalEnabled') ?></label>
+						<?php echo $form->selectyesno('CDAV_BOOKING_ENABLED', $bookingGlobalEnabled, 1) ?>
+					</div>
+					<div class="booking-field">
+						<label for="CDAV_BOOKING_MAX_HORIZON_MONTHS"><?php echo $bookingText('CDavBookingGlobalHorizon') ?></label>
+						<input type="number" required id="CDAV_BOOKING_MAX_HORIZON_MONTHS" name="CDAV_BOOKING_MAX_HORIZON_MONTHS" min="1"
+							max="<?php echo \Dolibarr\CDav\BookingAvailability::MAX_HORIZON_MONTHS ?>" value="<?php echo $bookingMaxMonths ?>"
+							aria-describedby="booking-global-horizon-help">
+						<small id="booking-global-horizon-help"><?php echo $bookingText('CDavBookingGlobalHorizonHelp', \Dolibarr\CDav\BookingAvailability::MAX_HORIZON_MONTHS) ?></small>
+					</div>
+				</div>
 				<div class="booking-actions">
-					<?php echo $form->selectyesno('CDAV_BOOKING_ENABLED', $bookingGlobalEnabled, 1) ?>
 					<button class="button" type="submit"><?php echo $bookingText('Save') ?></button>
 				</div>
 			</form>

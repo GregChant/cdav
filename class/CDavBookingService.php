@@ -42,6 +42,19 @@ class BookingService
 	}
 
 	/**
+	 * Read the entity's calendar-month limit, including concurrent changes at confirmation.
+	 * @param bool $lock Read the authoritative row inside a mutation transaction
+	 * @return int Rolling limit in months
+	 */
+	public function maxHorizonMonths(bool $lock = false): int
+	{
+		$row = $this->db->fetch_object($this->query('SELECT value FROM '.MAIN_DB_PREFIX.'const'
+			." WHERE name = 'CDAV_BOOKING_MAX_HORIZON_MONTHS' AND entity = ".$this->entity.($lock ? ' FOR UPDATE' : '')));
+		$months = (int) ($row->value ?? BookingAvailability::DEFAULT_HORIZON_MONTHS);
+		return max(1, min($months, BookingAvailability::MAX_HORIZON_MONTHS));
+	}
+
+	/**
 	 * Fail closed without exposing SQL or native error messages publicly.
 	 * @param string $sql Technical query
 	 * @return mixed Native result
@@ -252,14 +265,19 @@ class BookingService
 		if (array_key_exists('clear_project_link', $metadata) && !is_bool($metadata['clear_project_link'])) throw new BookingException('CDavBookingInvalid', 422);
 		$nativeOwner = $this->owner($ownerId);
 		if ($profileId !== null && (!is_int($profileId) || $profileId < 0 || $profileId > 2147483647)) throw new BookingException('CDavBookingInvalid', 422);
-		$config = BookingAvailability::validateConfig($config);
-		$json = json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 		if (!$this->db->begin()) throw new BookingException('CDavBookingUnavailable', 503);
 		try {
 			// Serialize both old default-profile callers and explicit profile changes.
 			$this->lockOwner((int) $ownerId);
 			$existing = $profileId === 0 ? null : $this->profileForOwner($ownerId, $profileId);
 			if ($profileId !== null && $profileId > 0 && !$existing) throw new BookingException('CDavBookingNotFound', 404);
+			// Keep an existing setting editable after an administrator lowers the ceiling.
+			// Public availability always applies the current ceiling to that stored value.
+			$unchangedHorizon = $existing && ($config['horizon_unit'] ?? 'days') === $existing['config']['horizon_unit']
+				&& in_array($config['horizon'] ?? null, array($existing['config']['horizon'], (string) $existing['config']['horizon']), true);
+			$limit = $unchangedHorizon ? BookingAvailability::MAX_HORIZON_MONTHS : $this->maxHorizonMonths(true);
+			$config = BookingAvailability::validateConfig($config, $limit);
+			$json = json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 			$label = array_key_exists('label', $metadata) ? $metadata['label'] : ($existing['label'] ?? '');
 			if (!is_string($label) || !mb_check_encoding($label, 'UTF-8') || preg_match('/[\x00-\x1f\x7f<>]/u', $label)) {
 				throw new BookingException('CDavBookingInvalid', 422);
@@ -438,6 +456,8 @@ class BookingService
 			.($lock ? ' FOR UPDATE' : '')));
 		if (!$row) throw new BookingException('CDavBookingNotFound', 404);
 		$profile = $this->profile($row);
+		// The ceiling is live entity policy and is separate from the signed profile settings.
+		$profile['max_horizon_months'] = $this->maxHorizonMonths($lock);
 		$owner = $this->owner($profile['owner_id']);
 		try {
 			$this->validateBusinessLinks($profile['thirdparty_id'], $profile['project_id'], $owner, $lock);
@@ -527,8 +547,9 @@ class BookingService
 	{
 		global $langs;
 		$now = $now === null ? time() : (int) $now;
+		$maxMonths = $profile['max_horizon_months'] ?? $this->maxHorizonMonths();
 		if ($end <= $start || $end - $start > 32 * 86400 || $start < $now - 86400
-			|| $end > BookingAvailability::horizonEnd($profile['config'], $now) + 2 * 86400) {
+			|| $end > BookingAvailability::horizonEnd($profile['config'], $now, $maxMonths) + 2 * 86400) {
 			throw new BookingException('CDavBookingInvalid', 422);
 		}
 		$owner = $this->owner($profile['owner_id']);
@@ -537,7 +558,7 @@ class BookingService
 		// Both appointments reserve their preparation/follow-up time; include
 		// nearby native occupations whose expanded interval reaches this day.
 		$busy = $reader->busy($start - $padding, $end + $padding, $profile['config']['timezone']);
-		return BookingAvailability::slots($profile['config'], $busy, $start, $end, $now);
+		return BookingAvailability::slots($profile['config'], $busy, $start, $end, $now, $maxMonths);
 	}
 
 	/**
@@ -556,7 +577,7 @@ class BookingService
 		$today = (new \DateTimeImmutable('@'.$now))->setTimezone($zone);
 		$validity = BookingAvailability::validityRange($profile['config']);
 		$rangeStart = max($now, $validity['start'] ?? $now);
-		$horizon = BookingAvailability::horizonEnd($profile['config'], $now);
+		$horizon = BookingAvailability::horizonEnd($profile['config'], $now, $profile['max_horizon_months'] ?? $this->maxHorizonMonths());
 		$rangeEnd = min($horizon, $validity['end'] ?? $horizon);
 		$hasRange = $rangeStart < $rangeEnd;
 		$firstDay = $hasRange ? (new \DateTimeImmutable('@'.$rangeStart))->setTimezone($zone) : $today;
@@ -613,8 +634,9 @@ class BookingService
 	{
 		global $langs;
 		$now = $now ?? time();
+		$maxMonths = $profile['max_horizon_months'] ?? $this->maxHorizonMonths();
 		try {
-			$selection = BookingAvailability::availableSelection($profile['config'], array(), $starts, $now);
+			$selection = BookingAvailability::availableSelection($profile['config'], array(), $starts, $now, $maxMonths);
 		} catch (\OutOfBoundsException $e) {
 			throw new BookingException('CDavBookingConflict', 409);
 		} catch (\InvalidArgumentException $e) {
@@ -635,7 +657,7 @@ class BookingService
 				$day->modify('+1 day')->getTimestamp() + $padding, $profile['config']['timezone']));
 		}
 		try {
-			return BookingAvailability::availableSelection($profile['config'], $busy, $selection['starts'], $now);
+			return BookingAvailability::availableSelection($profile['config'], $busy, $selection['starts'], $now, $maxMonths);
 		} catch (\OutOfBoundsException $e) {
 			throw new BookingException('CDavBookingConflict', 409);
 		} catch (\InvalidArgumentException $e) {

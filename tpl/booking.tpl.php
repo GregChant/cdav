@@ -127,7 +127,9 @@ foreach (array('valid_from', 'valid_until') as $bookingValidityField) {
 $bookingFirstDate = max($bookingToday, $bookingValidity['valid_from'] ?? $bookingToday);
 if (!isset($bookingLastDate)) {
 	try {
-		$bookingLastDate = (new DateTimeImmutable('@'.\Dolibarr\CDav\BookingAvailability::horizonEnd($bookingConfig, time())))
+		$bookingDeadline = \Dolibarr\CDav\BookingAvailability::horizonEnd($bookingConfig, time(),
+			$bookingProfile['max_horizon_months'] ?? \Dolibarr\CDav\BookingAvailability::DEFAULT_HORIZON_MONTHS);
+		$bookingLastDate = (new DateTimeImmutable('@'.($bookingDeadline - 1)))
 			->setTimezone($bookingTimezone)->format('Y-m-d');
 	} catch (InvalidArgumentException $bookingValidityException) {
 		$bookingLastDate = (new DateTimeImmutable($bookingToday, $bookingTimezone))->modify('-1 day')->format('Y-m-d');

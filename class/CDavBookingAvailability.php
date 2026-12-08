@@ -18,14 +18,40 @@ class BookingAvailability
 	public const MAX_RANGE_SECONDS = 93 * 86400;
 	public const MAX_SELECTION_SLOTS = 24;
 	public const MAX_SELECTION_DAYS = 8;
+	public const DEFAULT_HORIZON_MONTHS = 12;
+	public const MAX_HORIZON_MONTHS = 24;
+
+	/**
+	 * Longest possible span in days for a rolling limit in calendar months.
+	 * @param int $months Calendar months
+	 * @return int Maximum day count accepted in a profile
+	 */
+	public static function horizonMaxDays(int $months): int
+	{
+		if ($months < 1 || $months > self::MAX_HORIZON_MONTHS) throw new \InvalidArgumentException('Invalid booking horizon limit');
+		static $limits = array();
+		if (!isset($limits[$months])) {
+			// Try every starting month around a leap February. A span up to
+			// two years can include at most one leap day.
+			$start = new DateTimeImmutable('1999-03-01', new DateTimeZone('UTC'));
+			$longest = 0;
+			for ($index = 0; $index < 12; $index++) {
+				$longest = max($longest, $start->diff($start->modify('+'.$months.' months'))->days);
+				$start = $start->modify('+1 month');
+			}
+			$limits[$months] = $longest;
+		}
+		return $limits[$months];
+	}
 
 	/**
 	 * Validate server-owned settings; never infer them from a submitted slot.
 	 *
 	 * @param array $config Profile settings
+	 * @param int $maxMonths Limit for new settings, or the storage limit when reading an existing profile
 	 * @return array Normalized profile settings
 	 */
-	public static function validateConfig(array $config): array
+	public static function validateConfig(array $config, int $maxMonths = self::MAX_HORIZON_MONTHS): array
 	{
 		$timezone = $config['timezone'] ?? 'Europe/Zurich';
 		if (!is_string($timezone) || !in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
@@ -36,6 +62,9 @@ class BookingAvailability
 			throw new \InvalidArgumentException('Invalid booking horizon unit');
 		}
 		$result = array('timezone' => $timezone, 'horizon_unit' => $horizonUnit);
+		$maxDays = self::horizonMaxDays($maxMonths);
+		$horizonLimit = $horizonUnit === 'months' ? $maxMonths : $maxDays;
+		$defaultHorizon = min($horizonUnit === 'months' ? 6 : 60, $horizonLimit);
 		if (array_key_exists('whole_day', $config)) {
 			if (!is_bool($config['whole_day'])) throw new \InvalidArgumentException('Invalid whole-day booking mode');
 			if ($config['whole_day']) $result['whole_day'] = true;
@@ -50,7 +79,7 @@ class BookingAvailability
 		if ($automaticSpacing) unset($config['step'], $config['buffer_before']);
 		foreach (array('duration' => array(30, 5, 480), 'step' => array(30, 5, 240),
 			'buffer_before' => array(0, 0, 240), 'buffer_after' => array(0, 0, 240),
-			'notice' => array(1440, 0, 43200), 'horizon' => array($horizonUnit === 'months' ? 6 : 60, 1, $horizonUnit === 'months' ? 6 : 180)) as $key => $rule) {
+			'notice' => array(1440, 0, 43200), 'horizon' => array($defaultHorizon, 1, $horizonLimit)) as $key => $rule) {
 			$value = $config[$key] ?? $rule[0];
 			if ((!is_int($value) && (!is_string($value) || !preg_match('/^[0-9]{1,6}$/D', $value)))
 				|| (int) $value < $rule[1] || (int) $value > $rule[2]) {
@@ -209,18 +238,22 @@ class BookingAvailability
 	 *
 	 * @param array $config Profile settings
 	 * @param int $now Current Unix timestamp, supplied explicitly for deterministic tests
+	 * @param int $maxMonths Entity-wide calendar-month limit
 	 * @return int Exclusive booking deadline as a Unix timestamp
 	 */
-	public static function horizonEnd(array $config, int $now): int
+	public static function horizonEnd(array $config, int $now, int $maxMonths = self::DEFAULT_HORIZON_MONTHS): int
 	{
 		$config = self::validateConfig($config);
 		$reference = (new DateTimeImmutable('@'.$now))->setTimezone(new DateTimeZone($config['timezone']));
-		if ($config['horizon_unit'] === 'days') return $reference->modify('+'.$config['horizon'].' days')->getTimestamp();
+		if ($maxMonths < 1 || $maxMonths > self::MAX_HORIZON_MONTHS) throw new \InvalidArgumentException('Invalid booking horizon limit');
+		$months = $config['horizon_unit'] === 'months' ? min($config['horizon'], $maxMonths) : $maxMonths;
 		$target = $reference->setDate((int) $reference->format('Y'), (int) $reference->format('m'), 1)
-			->modify('+'.$config['horizon'].' months');
-		return $target->setDate((int) $target->format('Y'), (int) $target->format('m'),
+			->modify('+'.$months.' months');
+		$monthEnd = $target->setDate((int) $target->format('Y'), (int) $target->format('m'),
 			min((int) $reference->format('d'), (int) $target->format('t')))
 			->setTime((int) $reference->format('H'), (int) $reference->format('i'), (int) $reference->format('s'))->getTimestamp();
+		if ($config['horizon_unit'] === 'months') return $monthEnd;
+		return min($reference->modify('+'.$config['horizon'].' days')->getTimestamp(), $monthEnd);
 	}
 
 	/**
@@ -329,11 +362,12 @@ class BookingAvailability
 	 * @param int $start Range start, Unix timestamp
 	 * @param int $end Exclusive range end, Unix timestamp
 	 * @param int $now Current Unix timestamp, supplied explicitly for deterministic tests
+	 * @param int $maxMonths Entity-wide calendar-month limit
 	 * @return array Available slots with start and end timestamps
 	 */
-	public static function slots(array $config, array $busy, int $start, int $end, int $now): array
+	public static function slots(array $config, array $busy, int $start, int $end, int $now, int $maxMonths = self::DEFAULT_HORIZON_MONTHS): array
 	{
-		return self::calculateSlots($config, $busy, $start, $end, $now);
+		return self::calculateSlots($config, $busy, $start, $end, $now, $maxMonths);
 	}
 
 	/**
@@ -344,17 +378,18 @@ class BookingAvailability
 	 * @param int $start Requested range start
 	 * @param int $end Requested exclusive range end
 	 * @param int $now Current timestamp
+	 * @param int $maxMonths Entity-wide calendar-month limit
 	 * @param int|null $segmentDuration Internal segment duration in seconds
 	 * @param bool $applyMargins Include margins when checking complete appointments or segments
 	 * @return array Available timestamp pairs
 	 */
-	private static function calculateSlots(array $config, array $busy, int $start, int $end, int $now, ?int $segmentDuration = null, bool $applyMargins = true): array
+	private static function calculateSlots(array $config, array $busy, int $start, int $end, int $now, int $maxMonths, ?int $segmentDuration = null, bool $applyMargins = true): array
 	{
 		self::validateRange($start, $end);
 		$config = self::validateConfig($config);
 		$zone = new DateTimeZone($config['timezone']);
 		$cutoff = $now + $config['notice'] * 60;
-		$horizon = self::horizonEnd($config, $now);
+		$horizon = self::horizonEnd($config, $now, $maxMonths);
 		$start = max($start, $cutoff);
 		$end = min($end, $horizon);
 		$validity = self::validityRange($config);
@@ -548,15 +583,16 @@ class BookingAvailability
 	 * @param array $busy Native occupied timestamp pairs
 	 * @param array $starts Submitted unit start timestamps
 	 * @param int $now Current timestamp
+	 * @param int $maxMonths Entity-wide calendar-month limit
 	 * @return array Canonical selection safe to reserve at this instant
 	 */
-	public static function availableSelection(array $config, array $busy, array $starts, int $now): array
+	public static function availableSelection(array $config, array $busy, array $starts, int $now, int $maxMonths = self::DEFAULT_HORIZON_MONTHS): array
 	{
 		$config = self::validateConfig($config);
 		$selection = self::planSelection($config, $starts);
 		if (!empty($config['whole_day'])) {
 			$segments = $selection['segments'];
-			if (!self::calculateSlots($config, $busy, $segments[0]['start'], $segments[count($segments) - 1]['end'], $now)) {
+			if (!self::calculateSlots($config, $busy, $segments[0]['start'], $segments[count($segments) - 1]['end'], $now, $maxMonths)) {
 				throw new \OutOfBoundsException('The selected working day is unavailable');
 			}
 			return $selection;
@@ -568,7 +604,7 @@ class BookingAvailability
 			$key = $day->format('Y-m-d');
 			if (!isset($checkedDays[$key])) {
 				// Ignore margins around individual units in a merged appointment, keeping the profile's start grid.
-				$unitSlots = self::calculateSlots($config, array(), $day->getTimestamp(), $day->modify('+1 day')->getTimestamp(), $now, null, false);
+				$unitSlots = self::calculateSlots($config, array(), $day->getTimestamp(), $day->modify('+1 day')->getTimestamp(), $now, $maxMonths, null, false);
 				$checkedDays[$key] = array_fill_keys(array_column($unitSlots, 'start'), true);
 			}
 			if (!isset($checkedDays[$key][$start])) throw new \OutOfBoundsException('A selected booking unit is unavailable');
@@ -578,7 +614,7 @@ class BookingAvailability
 			if ($previousEnd !== null && $segment['start'] - $config['buffer_before'] * 60 < $previousEnd + $config['buffer_after'] * 60) {
 				throw new \OutOfBoundsException('Selected booking segments have conflicting margins');
 			}
-			$available = self::calculateSlots($config, $busy, $segment['start'], $segment['end'], $now, $segment['end'] - $segment['start']);
+			$available = self::calculateSlots($config, $busy, $segment['start'], $segment['end'], $now, $maxMonths, $segment['end'] - $segment['start']);
 			if ($available !== array($segment)) throw new \OutOfBoundsException('A selected booking segment is unavailable');
 			$previousEnd = $segment['end'];
 		}

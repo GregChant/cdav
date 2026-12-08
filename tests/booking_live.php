@@ -384,7 +384,7 @@ try {
 	$admin = new User($db);
 	bookingAssert($admin->fetch((int) $adminRow->rowid) > 0 && $admin->loadRights() >= 0, 'Cannot load setup administrator');
 	$GLOBALS['user'] = $admin;
-	foreach (array('CDAV_BOOKING_ENABLED' => '1', 'CDAV_BOOKING_ALLOW_LOCAL_HTTP' => '1',
+	foreach (array('CDAV_BOOKING_ENABLED' => '1', 'CDAV_BOOKING_ALLOW_LOCAL_HTTP' => '1', 'CDAV_BOOKING_MAX_HORIZON_MONTHS' => '18',
 		'CDAV_TRUSTED_PROXY_IPS' => '', 'MAIN_SECURITY_CSRF_WITH_TOKEN' => '1') as $name => $value) {
 		$constantSnapshots[$name] = bookingRow('SELECT * FROM '.MAIN_DB_PREFIX.'const WHERE name = \''.$db->escape($name).'\' AND entity = '.$entity);
 		bookingAssert(dolibarr_set_const($db, $name, $value, 'chaine', 0, '', $entity) > 0, 'Cannot configure booking test option');
@@ -422,6 +422,9 @@ try {
 	$config = array('timezone' => 'Europe/Zurich', 'duration' => 30, 'step' => 30, 'buffer_before' => 0,
 		'buffer_after' => 0, 'notice' => 0, 'horizon' => 60, 'weekly' => array_fill(1, 7, array(array('09:00', '17:00'))));
 	$service = new BookingService($db, $entity);
+	$unusedEntity = 1 + (int) bookingRow('SELECT MAX(entity) AS last_entity FROM '.MAIN_DB_PREFIX.'const')->last_entity;
+	bookingAssert($service->maxHorizonMonths() === 18 && (new BookingService($db, $unusedEntity))->maxHorizonMonths() === 12,
+		'An entity without a configured ceiling uses twelve months independently of the active entity');
 	$profile = $service->saveProfile($owner->id, $config, true);
 	$key = $service->rotateToken($owner->id);
 	$otherProfile = $service->saveProfile($owners['other']->id, $config, true);
@@ -456,24 +459,51 @@ try {
 		&& $monthData['slots'] === $form['data']['slots'], 'Monthly availability must match actual native day slots');
 	bookingAssert(strpos(json_encode($monthData), $sentinel) === false
 		&& array_keys($monthData['calendar']) === array('month', 'previous', 'next', 'days'), 'Monthly JSON must expose anonymous availability only');
-	$sixMonthConfig = array_replace($config, array('horizon' => 6, 'horizon_unit' => 'months'));
-	$service->saveProfile($owner->id, $sixMonthConfig, true);
-	$farMonth = $day->modify('first day of this month')->modify('+5 months')->format('Y-m');
-	$farResponse = bookingHttp($bookingUrl.'?'.http_build_query(array('key' => $key, 'month' => $farMonth, 'format' => 'json')));
-	bookingStatus($farResponse, array(200), 'Availability five months ahead');
-	$farData = bookingJson($farResponse);
-	bookingAssert(count($farData['slots']) > 0, 'A six-month profile must offer real slots beyond the old ninety-day limit');
-	$deadline = (new DateTimeImmutable('@'.\Dolibarr\CDav\BookingAvailability::horizonEnd($sixMonthConfig, time())))->setTimezone($zone);
-	$lastResponse = bookingHttp($bookingUrl.'?'.http_build_query(array('key' => $key, 'month' => $deadline->format('Y-m'), 'format' => 'json')));
+	$longConfig = array_replace($config, array('horizon' => 18, 'horizon_unit' => 'months'));
+	$service->saveProfile($owners['other']->id, $longConfig, true);
+	$farDate = $day->modify('first day of this month')->modify('+14 months')->format('Y-m-d');
+	$farQuery = $bookingUrl.'?'.http_build_query(array('key' => $otherKey, 'month' => substr($farDate, 0, 7), 'format' => 'json'));
+	bookingStatus(bookingHttp($farQuery), array(200), 'Availability fourteen months ahead');
+	$farForm = bookingForm($otherKey, $farDate);
+	$pendingForm = bookingForm($otherKey, $farDate);
+	$deadline = (new DateTimeImmutable('@'.\Dolibarr\CDav\BookingAvailability::horizonEnd($longConfig, time(), 18)))->setTimezone($zone);
+	$lastResponse = bookingHttp($bookingUrl.'?'.http_build_query(array('key' => $otherKey, 'month' => $deadline->format('Y-m'), 'format' => 'json')));
 	bookingStatus($lastResponse, array(200), 'Last bookable month');
-	bookingAssert(bookingJson($lastResponse)['calendar']['next'] === null, 'The public calendar must stop at the six-month deadline');
+	bookingAssert(bookingJson($lastResponse)['calendar']['next'] === null, 'The public calendar stops at the eighteen-month deadline');
 	$outside = $deadline->modify('first day of next month')->format('Y-m');
-	bookingStatus(bookingHttp($bookingUrl.'?'.http_build_query(array('key' => $key, 'month' => $outside, 'format' => 'json'))), array(422), 'Month beyond configured horizon');
+	bookingStatus(bookingHttp($bookingUrl.'?'.http_build_query(array('key' => $otherKey, 'month' => $outside, 'format' => 'json'))), array(422), 'Month beyond configured horizon');
 	foreach (array('2026-13', '2026-1', "2026-11\0") as $invalidMonth) {
 		bookingStatus(bookingHttp($bookingUrl.'?'.http_build_query(array('key' => $key, 'month' => $invalidMonth, 'format' => 'json'))), array(403, 422), 'Malformed monthly request');
 	}
-	$service->saveProfile($owner->id, $config, true);
-	bookingOk('monthly native availability, anonymous metadata and six-month horizon');
+	$farStart = $farForm['data']['slots'][0]['start'];
+	$confirmedFar = bookingPost($farForm, $farStart);
+	bookingStatus($confirmedFar, array(201), 'Confirm a visit fourteen months ahead');
+	bookingAssert(!in_array($farStart, array_column(bookingForm($otherKey, $farDate)['data']['slots'], 'start'), true),
+		'The native Agenda appointment occupies its slot even beyond the default DAV sync window');
+	$confirmedEvents = bookingCountEvents($owners['other']->id);
+	$pending = bookingConcurrent(array($pendingForm), array($pendingForm['data']['slots'][1]['start']), $owners['other']->id,
+		static function () use ($db, $entity) {
+			bookingAssert(dolibarr_set_const($db, 'CDAV_BOOKING_MAX_HORIZON_MONTHS', '6', 'chaine', 0, '', $entity) > 0,
+				'Cannot reduce the booking horizon during confirmation');
+		});
+	bookingStatus($pending[0], array(409), 'A pending reservation obeys the new team ceiling at the final check');
+	bookingStatus(bookingHttp($farQuery), array(422), 'Navigation stops at the reduced team horizon');
+	$replayedFar = bookingPost($farForm, $farStart);
+	bookingStatus($replayedFar, array(200), 'Confirmed reservation remains valid after reducing the team horizon');
+	bookingAssert(bookingJson($replayedFar)['reference'] === bookingJson($confirmedFar)['reference']
+		&& bookingCountEvents($owners['other']->id) === $confirmedEvents, 'The original far-future appointment and receipt are preserved exactly once');
+	bookingAssert($service->saveProfile($owners['other']->id, $longConfig, true)['config']['horizon'] === 18,
+		'Saving the existing profile preserves its configured horizon above a lowered ceiling');
+	try {
+		$service->saveProfile($owners['other']->id, array_replace($longConfig, array('horizon' => 19)), true);
+		throw new RuntimeException('Changing a stored horizon must respect the lowered team ceiling');
+	} catch (InvalidArgumentException $error) {
+		bookingAssert($error->getMessage() === 'Invalid booking horizon', 'A newly entered over-limit horizon is refused');
+	}
+	bookingAssert(dolibarr_set_const($db, 'CDAV_BOOKING_MAX_HORIZON_MONTHS', '18', 'chaine', 0, '', $entity) > 0, 'Restore the team ceiling');
+	bookingStatus(bookingHttp($farQuery), array(200), 'Raising the ceiling reopens the same publication');
+	$service->saveProfile($owners['other']->id, $config, true);
+	bookingOk('monthly native availability, long-horizon confirmations and team ceiling changes');
 	foreach (array('cache-control' => 'no-store', 'referrer-policy' => 'no-referrer', 'x-content-type-options' => 'nosniff') as $header => $value) {
 		bookingAssert(strpos(strtolower($html['headers'][$header] ?? ''), $value) !== false, 'Missing public privacy header '.$header);
 	}

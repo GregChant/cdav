@@ -9,6 +9,9 @@ if ($bookingPostedNotice === null && $bookingNoticeUnit === 'days') {
 	$bookingNoticeValue = rtrim(rtrim(number_format($bookingConfig['notice'] / 1440, 10, '.', ''), '0'), '.');
 }
 $bookingRuleError = in_array($bookingSaveErrorKey, array('CDavBookingHorizonHelp', 'CDavBookingDatesInvalid', 'CDavBookingNoticeHelp'), true);
+$savedHorizon = $bookingProfile['config']['horizon'] ?? 0;
+$savedHorizonUnit = $bookingProfile['config']['horizon_unit'] ?? 'days';
+$savedHorizonOverLimit = $savedHorizon > ($savedHorizonUnit === 'months' ? $bookingMaxMonths : $bookingMaxDays);
 $bookingBusinessOpen = $action === 'refresh_profile' || $bookingCurrentProjectUnavailable
 	|| in_array($bookingSaveErrorKey, array('CDavBookingProjectNotOpen', 'CDavBookingProjectClearRequired'), true);
 ?>
@@ -30,12 +33,17 @@ $bookingBusinessOpen = $action === 'refresh_profile' || $bookingCurrentProjectUn
 			<div class="booking-field">
 				<label for="horizon"><?php echo $bookingText('CDavBookingHorizon') ?></label>
 				<div class="booking-input-unit">
-					<input type="number" required name="horizon" id="horizon" min="1" max="180" value="<?php echo dol_escape_htmltag((string) $bookingConfig['horizon']) ?>">
+					<input type="number" required name="horizon" id="horizon" min="1" max="<?php echo max($bookingMaxDays, $savedHorizon) ?>"
+						data-max-days="<?php echo $bookingMaxDays ?>" data-max-months="<?php echo $bookingMaxMonths ?>"
+						<?php if ($savedHorizonOverLimit) { ?>data-saved-value="<?php echo $savedHorizon ?>" data-saved-unit="<?php echo $savedHorizonUnit ?>"<?php } ?>
+						value="<?php echo dol_escape_htmltag((string) $bookingConfig['horizon']) ?>" aria-describedby="booking-horizon-help">
 					<select name="horizon_unit" id="horizon_unit" aria-label="<?php echo $bookingText('CDavBookingHorizonUnit') ?>">
 						<option value="days" <?php echo $bookingConfig['horizon_unit'] === 'days' ? 'selected' : '' ?>><?php echo $bookingText('CDavBookingDays') ?></option>
 						<option value="months" <?php echo $bookingConfig['horizon_unit'] === 'months' ? 'selected' : '' ?>><?php echo $bookingText('CDavBookingMonths') ?></option>
 					</select>
 				</div>
+				<small id="booking-horizon-help"><?php echo $bookingText('CDavBookingHorizonHelp', $bookingMaxDays, $bookingMaxMonths) ?>
+					<?php if ($savedHorizonOverLimit) echo $bookingText('CDavBookingHorizonAboveLimit') ?></small>
 			</div>
 			<?php foreach (array('valid_from' => 'CDavBookingValidFrom', 'valid_until' => 'CDavBookingValidUntil') as $field => $label) { ?>
 			<div class="booking-field">

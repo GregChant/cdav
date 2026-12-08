@@ -195,7 +195,7 @@ foreach (array(
 	array(array_replace($both, array('timezone' => 'PRIVATE-SENTINEL')), array($first), 'CDavBookingInvalid'),
 ) as $rejectedPreview) {
 	try {
-		$previewService->previewSelection(array('config' => $rejectedPreview[0]), $rejectedPreview[1], $now);
+		$previewService->previewSelection(array('config' => $rejectedPreview[0], 'max_horizon_months' => 12), $rejectedPreview[1], $now);
 		throw new RuntimeException('M08: the invalid preview was unexpectedly accepted');
 	} catch (BookingException $exception) {
 		multiCheck($exception->getCode() === 422 && $exception->getMessage() === $rejectedPreview[2],

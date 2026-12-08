@@ -1,6 +1,8 @@
 <?php
 
-/** Public appointment profiles and administrator-only global activation. */
+use Dolibarr\CDav\BookingAvailability;
+
+/** Public appointment profiles and administrator-only team settings. */
 define('CSRFCHECK_WITH_TOKEN', 1);
 
 // Use the web path as well as the module path: custom modules may be symlinks.
@@ -63,6 +65,9 @@ if (!\Dolibarr\CDav\BookingService::canManageProfiles($user, $bookingOwnerId) ||
 	accessforbidden();
 }
 if ($action === 'save_profile' && GETPOSTINT('refresh_projects') === 1) $action = 'refresh_profile';
+$bookingGlobalEnabled = getDolGlobalInt('CDAV_BOOKING_ENABLED');
+$bookingMaxMonths = $bookingService->maxHorizonMonths();
+$bookingMaxDays = BookingAvailability::horizonMaxDays($bookingMaxMonths);
 $bookingPostedConfig = null;
 $bookingPostedMetadata = null;
 $bookingPostedNotice = null;
@@ -72,11 +77,30 @@ $bookingConfirmDelete = GETPOSTINT('confirm_delete', 1) === 1 && $bookingProfile
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 	try {
 		if ($action === 'save_global') {
-			$bookingEnabled = GETPOSTINT('CDAV_BOOKING_ENABLED') === 1 ? '1' : '0';
-			if (dolibarr_set_const($db, 'CDAV_BOOKING_ENABLED', $bookingEnabled, 'chaine', 0, '', $conf->entity) <= 0) {
-				throw new RuntimeException('Unable to save the booking activation setting');
+			$bookingGlobalSettings = array('CDAV_BOOKING_ENABLED' => GETPOSTINT('CDAV_BOOKING_ENABLED') === 1 ? '1' : '0');
+			// An activation form opened before the upgrade has no horizon setting.
+			if (array_key_exists('CDAV_BOOKING_MAX_HORIZON_MONTHS', $_POST)) {
+				$months = $_POST['CDAV_BOOKING_MAX_HORIZON_MONTHS'];
+				if (!is_string($months) || !preg_match('/^[1-9][0-9]?$/D', $months) || (int) $months > BookingAvailability::MAX_HORIZON_MONTHS) {
+					throw new \Dolibarr\CDav\BookingException('CDavBookingGlobalHorizonInvalid', 422);
+				}
+				$bookingGlobalSettings['CDAV_BOOKING_MAX_HORIZON_MONTHS'] = $months;
 			}
-			$conf->global->CDAV_BOOKING_ENABLED = $bookingEnabled;
+			if (!$db->begin()) throw new RuntimeException('Unable to start booking settings transaction');
+			try {
+				foreach ($bookingGlobalSettings as $setting => $value) {
+					if (dolibarr_set_const($db, $setting, $value, 'chaine', 0, '', $conf->entity) <= 0) {
+						throw new RuntimeException('Unable to save booking settings');
+					}
+				}
+				if (!$db->commit()) throw new RuntimeException('Unable to commit booking settings');
+			} catch (Throwable $settingsError) {
+				$db->rollback();
+				// dolibarr_set_const updates the in-memory configuration before the outer commit.
+				$conf->global->CDAV_BOOKING_ENABLED = $bookingGlobalEnabled;
+				$conf->global->CDAV_BOOKING_MAX_HORIZON_MONTHS = $bookingMaxMonths;
+				throw $settingsError;
+			}
 			setEventMessages($langs->trans('CDavBookingSaved'), null, 'mesgs');
 		} elseif ($action === 'save_profile' || $action === 'refresh_profile') {
 			$bookingPostedNotice = array('value' => GETPOST('notice', 'none'),
@@ -192,11 +216,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 		dol_syslog('CDav booking administration: '.get_class($bookingException), LOG_ERR);
 		$bookingSaveErrorKey = $bookingException instanceof \Dolibarr\CDav\BookingException
 			&& in_array($bookingException->getMessage(), array('CDavBookingProjectNotOpen', 'CDavBookingProjectClearRequired',
-				'CDavBookingLinkMismatch', 'CDavBookingLinkUnreadable'), true)
+				'CDavBookingLinkMismatch', 'CDavBookingLinkUnreadable', 'CDavBookingGlobalHorizonInvalid'), true)
 			? $bookingException->getMessage() : 'CDavBookingSaveError';
 		if ($action === 'save_profile' && $bookingException instanceof InvalidArgumentException) {
 			$bookingFieldErrors = array(
 				'Invalid booking horizon' => 'CDavBookingHorizonHelp',
+				'Invalid booking horizon unit' => 'CDavBookingHorizonHelp',
 				'Invalid booking step' => 'CDavBookingStepInvalid',
 				'Invalid booking buffer_before' => 'CDavBookingBreakInvalid',
 				'Invalid booking buffer_after' => 'CDavBookingBreakInvalid',
@@ -209,7 +234,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 			$bookingSaveErrorKey = $bookingFieldErrors[$bookingException->getMessage()] ?? $bookingSaveErrorKey;
 			if ($bookingException === ($bookingNoticeException ?? null)) $bookingSaveErrorKey = 'CDavBookingNoticeHelp';
 		}
-		setEventMessages($langs->trans($bookingSaveErrorKey), null, 'errors');
+		$bookingErrorArgs = array('CDavBookingHorizonHelp' => array($bookingMaxDays, $bookingMaxMonths),
+			'CDavBookingGlobalHorizonInvalid' => array(BookingAvailability::MAX_HORIZON_MONTHS));
+		setEventMessages($langs->trans($bookingSaveErrorKey, ...($bookingErrorArgs[$bookingSaveErrorKey] ?? array())), null, 'errors');
 	}
 }
 
@@ -247,7 +274,7 @@ if ($bookingConfig === null) {
 	$bookingTimezone = $_SESSION['dol_tz_string'] ?? '';
 	if (!isset($bookingTimezoneOptions[$bookingTimezone])) $bookingTimezone = getDolGlobalString('MAIN_DOLIBARR_USER_TIMEZONE');
 	if (!isset($bookingTimezoneOptions[$bookingTimezone])) $bookingTimezone = date_default_timezone_get();
-	$bookingConfig = \Dolibarr\CDav\BookingAvailability::validateConfig(array('timezone' => $bookingTimezone, 'notice_unit' => 'days', 'automatic_spacing' => true));
+	$bookingConfig = BookingAvailability::validateConfig(array('timezone' => $bookingTimezone, 'notice_unit' => 'days', 'automatic_spacing' => true), $bookingMaxMonths);
 }
 // A previously saved time zone can be a valid IANA alias outside the standard list.
 if (!empty($bookingConfig['timezone']) && in_array($bookingConfig['timezone'], DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
@@ -303,7 +330,6 @@ $bookingText = static function (string $key, ...$args) use ($langs): string {
 	return dol_escape_htmltag($langs->transnoentitiesnoconv($key, ...$args));
 };
 $bookingPage = dol_buildpath('/cdav/admin/booking.php', 1);
-$bookingGlobalEnabled = getDolGlobalInt('CDAV_BOOKING_ENABLED');
 llxHeader('', $langs->trans('CDavBooking'), '', '', 0, 0,
 	array('/cdav/js/booking_admin.js', '/cdav/js/booking_admin_hours.js', '/cdav/js/booking_admin_timing.js'),
 	array('/cdav/css/booking_admin.css', '/cdav/css/booking_admin_hours.css'));

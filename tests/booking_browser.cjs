@@ -542,6 +542,22 @@ async function checkBranding(page) {
     const knownLink = new URL(fixture.booking_url);
     knownLink.searchParams.set('key', fixture.key);
     const knownProfileAdminUrl = fixture.admin_url + '?owner_id=' + fixture.owner_id + '&profile_id=' + fixture.profile_id;
+    const cap = admin.locator('#CDAV_BOOKING_MAX_HORIZON_MONTHS');
+    const horizon = admin.locator('#horizon');
+    const unit = admin.locator('#horizon_unit');
+    for (const months of [24, 12]) {
+      await openSettings(admin, '#booking-global');
+      await cap.fill(String(months));
+      await follow(admin, () => admin.locator('#booking-global button[type=submit]').click());
+      await admin.goto(knownProfileAdminUrl);
+      check(await cap.inputValue() === String(months), 'The saved team ceiling persists on reload');
+      await openSettings(admin, '#booking-rules');
+      check(await horizon.inputValue() === '60' && await horizon.getAttribute('max') === (months === 24 ? '731' : '366'),
+        'The team ceiling changes the day limit while preserving the existing profile');
+      await unit.selectOption('months');
+      check(await horizon.getAttribute('max') === String(months), 'Month entry reflects the saved team ceiling');
+    }
+    await admin.goto(knownProfileAdminUrl);
     const existingLinkInput = admin.locator('#booking_existing_link');
     const reattachLinkButton = admin.locator('button[name=action][value=reattach_token]');
     check(await existingLinkInput.count() === 1 && await admin.locator('#booking_public_link').count() === 0,

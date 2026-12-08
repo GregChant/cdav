@@ -168,7 +168,7 @@ if (!$adminRow || $admin->fetch($adminRow->rowid) <= 0 || $admin->loadRights() <
 }
 $GLOBALS['user'] = $admin;
 $settingSnapshots = array();
-foreach (array('CDAV_BOOKING_ENABLED', 'CDAV_BOOKING_ALLOW_LOCAL_HTTP',
+foreach (array('CDAV_BOOKING_ENABLED', 'CDAV_BOOKING_ALLOW_LOCAL_HTTP', 'CDAV_BOOKING_MAX_HORIZON_MONTHS',
 	'MAIN_INFO_SOCIETE_NOM', 'MAIN_INFO_SOCIETE_LOGO', 'MAIN_INFO_SOCIETE_LOGO_SMALL',
 	'MAIN_INFO_SOCIETE_LOGO_SQUARRED', 'MAIN_INFO_SOCIETE_LOGO_SQUARRED_SMALL', 'MAIN_INFO_SOCIETE_LOGO_SQUARRED_MINI',
 	'PROJECT_USE_SEARCH_TO_SELECT') as $setting) {
@@ -272,7 +272,7 @@ try {
 	bookingBrowserImage($conf->mycompany->dir_output.'/logos/thumbs/'.$logoName, $widePng);
 	bookingBrowserImage($conf->mycompany->dir_output.'/logos/'.$squareName, $squarePng);
 	bookingBrowserImage($conf->mycompany->dir_output.'/logos/thumbs/'.$squareName, $squarePng);
-	foreach (array('MAIN_INFO_SOCIETE_NOM' => $companyName, 'MAIN_INFO_SOCIETE_LOGO' => $logoName,
+	foreach (array('CDAV_BOOKING_MAX_HORIZON_MONTHS' => '12', 'MAIN_INFO_SOCIETE_NOM' => $companyName, 'MAIN_INFO_SOCIETE_LOGO' => $logoName,
 		'MAIN_INFO_SOCIETE_LOGO_SMALL' => $logoName, 'MAIN_INFO_SOCIETE_LOGO_SQUARRED' => $squareName,
 		'MAIN_INFO_SOCIETE_LOGO_SQUARRED_SMALL' => $squareName, 'MAIN_INFO_SOCIETE_LOGO_SQUARRED_MINI' => $squareName) as $setting => $value) {
 		if (dolibarr_set_const($db, $setting, $value, 'chaine', 0, '', $entity) <= 0) {

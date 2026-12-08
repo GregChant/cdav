@@ -197,7 +197,7 @@ $config = BookingAvailability::validateConfig(array('notice' => 60, 'horizon' =>
 $clock = bookingStamp('2026-11-02 09:00');
 bookingCheck(bookingHours(BookingAvailability::slots($config, array(), $start, $end, $clock))[0] === '10:00', 'A06: minimum notice includes exact boundary');
 bookingCheck(BookingAvailability::slots($config, array(), bookingStamp('2026-11-09'), bookingStamp('2026-11-10'), $clock) === array(), 'A06: future dates beyond horizon stay unavailable');
-foreach (array(array('duration' => 0), array('step' => '1e9'), array('horizon' => 181), array('timezone' => 'private/invalid'),
+foreach (array(array('duration' => 0), array('step' => '1e9'), array('horizon' => 732), array('timezone' => 'private/invalid'),
 	array('weekly' => array(1 => array(array('10:00', '09:00')))), array('weekly' => array(1 => array(array('09:00', '11:00'), array('10:00', '12:00'))))) as $invalid) {
 	bookingThrows(static function () use ($invalid) {
 		BookingAvailability::validateConfig($invalid); }, 'A06: invalid profile rejected');
@@ -249,7 +249,7 @@ fwrite(STDOUT, "[OK] A07 free/cancelled/tasks, recurrence availability exception
 
 $bounds = array('duration' => array(5, 480), 'step' => array(5, 240),
 	'buffer_before' => array(0, 240), 'buffer_after' => array(0, 240),
-	'notice' => array(0, 43200), 'horizon' => array(1, 180));
+	'notice' => array(0, 43200), 'horizon' => array(1, 731));
 foreach ($bounds as $setting => $limits) {
 	foreach ($limits as $limit) {
 		$normalized = BookingAvailability::validateConfig(array($setting => (string) $limit));
@@ -450,10 +450,18 @@ bookingCheck(BookingAvailability::validateConfig($legacyHorizon)['horizon_unit']
 	&& BookingAvailability::horizonEnd($legacyHorizon, $clock) === (new DateTimeImmutable('@'.$clock))
 	->setTimezone(new DateTimeZone('Europe/Zurich'))->modify('+90 days')->getTimestamp(),
 	'A14: stored profiles without an explicit unit retain the exact previous local-day deadline');
-bookingCheck(BookingAvailability::validateConfig(array('horizon' => 180))['horizon'] === 180
-	&& BookingAvailability::validateConfig(array('horizon_unit' => 'months', 'horizon' => 6))['horizon'] === 6,
-	'A14: booking may open for up to one hundred eighty days or six calendar months');
-foreach (array(array('horizon' => 181), array('horizon_unit' => 'months', 'horizon' => 7),
+bookingCheck(BookingAvailability::validateConfig(array())['horizon'] === 60, 'A14: new profiles still start at sixty days');
+foreach (array(1 => 31, 12 => 366, 24 => 731) as $months => $days) {
+	foreach (array('months' => $months, 'days' => $days) as $unit => $maximum) {
+		$configAtLimit = array('horizon_unit' => $unit, 'horizon' => $maximum);
+		bookingCheck(BookingAvailability::validateConfig($configAtLimit, $months)['horizon'] === $maximum,
+			'A14: a profile can use the inclusive limit for its unit');
+		$configAtLimit['horizon']++;
+		bookingThrows(static fn () => BookingAvailability::validateConfig($configAtLimit, $months),
+			'A14: profile entry is bounded by the current team setting');
+	}
+}
+foreach (array(array('horizon' => 732), array('horizon_unit' => 'months', 'horizon' => 25),
 	array('horizon_unit' => 'months', 'horizon' => 0), array('horizon_unit' => 'weeks'),
 	array('horizon_unit' => array()), array('horizon_unit' => true)) as $invalidHorizon) {
 	bookingThrows(static function () use ($invalidHorizon) {
@@ -465,6 +473,7 @@ foreach (array(
 	array('2027-08-31 10:15:30', 6, '2028-02-29 10:15:30'),
 	array('2026-01-31 10:15:30', 1, '2026-02-28 10:15:30'),
 	array('2026-10-31 10:15:30', 1, '2026-11-30 10:15:30'),
+	array('2028-02-29 10:15:30', 12, '2029-02-28 10:15:30'),
 	array('2026-03-15 10:15:30', 1, '2026-04-15 10:15:30')
 ) as $monthCase) {
 	$calendarConfig = array('timezone' => 'Europe/Zurich', 'horizon_unit' => 'months', 'horizon' => $monthCase[1]);
@@ -481,7 +490,20 @@ bookingCheck(bookingHours(BookingAvailability::slots($calendarConfig, array(), $
 	'A14: sixth-month slots end exactly at the local deadline and never cross it');
 bookingCheck(BookingAvailability::slots($calendarConfig, array(), bookingStamp('2027-03-01 00:00'),
 	bookingStamp('2027-03-02 00:00'), $calendarNow) === array(), 'A14: dates after six calendar months remain closed');
-fwrite(STDOUT, "[OK] A14 legacy day horizons, six calendar months, month-end clamping, leap years and local DST deadlines\n");
+$longConfig = array_replace($calendarConfig, array('horizon_unit' => 'days', 'horizon' => 731));
+bookingCheck(BookingAvailability::horizonEnd($longConfig, $calendarNow) === bookingStamp('2027-08-31 10:00'),
+	'A14: the default team cap is twelve calendar months');
+bookingCheck(BookingAvailability::horizonEnd($longConfig, $calendarNow, 24) === bookingStamp('2028-08-31 10:00'),
+	'A14: a longer day-based profile can use the full two-year window across leap day');
+$reducedNow = bookingStamp('2027-01-31 10:00');
+bookingCheck(BookingAvailability::horizonEnd($longConfig, $reducedNow, 1) === bookingStamp('2027-02-28 10:00'),
+	'A14: the lower calendar-month cap clips an existing day-based horizon at the local month end');
+bookingCheck(bookingHours(BookingAvailability::slots($longConfig, array(), $calendarLastDay,
+	bookingStamp('2027-03-01'), $reducedNow, 1)) === array('09:00', '09:30'),
+	'A14: slots ending by the reduced team deadline are still offered');
+bookingThrows(static fn () => BookingAvailability::availableSelection($longConfig, array(),
+	array(bookingStamp('2027-02-28 10:00')), $reducedNow, 1), 'A14: a selection crossing the reduced team deadline is refused');
+fwrite(STDOUT, "[OK] A14 configurable rolling horizons, calendar-month caps, leap years and local DST deadlines\n");
 
 $legacyNotice = BookingAvailability::validateConfig(array('notice' => 1440));
 $explicitMinuteNotice = BookingAvailability::validateConfig(array('notice' => 1440, 'notice_unit' => 'minutes'));
