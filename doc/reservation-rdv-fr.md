@@ -81,8 +81,10 @@ Commun à tous les calendriers de l’entité, ce plafond est de **12 mois** par
 et se règle de **1 à 24 mois calendaires**.
 Pour ouvrir les suivis annuels, par exemple, choisissez un plafond de 12 mois puis,
 dans **Règles de réservation** du calendrier de suivi, réglez **Jusqu’à combien de
-temps à l’avance peut-on réserver ?** sur **12 mois**. Un calendrier de consultations
-réglé sur 60 jours continuera à proposer les 60 prochains jours.
+temps à l’avance peut-on réserver ?** sur **12 mois** et enregistrez le calendrier.
+Son lien public proposera les nouvelles dates. Un **Dernier jour réservable**
+plus proche limite toujours les dates proposées. Un calendrier de consultations réglé sur
+60 jours continuera à proposer les 60 prochains jours.
 
 Une baisse du plafond limite immédiatement les dates proposées aux clients.
 Les rendez-vous confirmés et le délai enregistré sur chaque calendrier sont conservés.

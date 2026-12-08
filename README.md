@@ -118,6 +118,10 @@ native public-field visibility preferences. Reactivate CDav once after updating
 to install the technical group-receipt mapping table; profiles and publication
 keys are preserved.
 
+Version 6.8.1 refreshes the booking form's validation script after an upgrade.
+Managers can extend an existing six-month calendar to the team limit in
+**Booking rules**. Customers can use the same public link for the new dates.
+
 Version 6.8.0 lets administrators set the maximum advance booking period for
 their entity from 1 to 24 calendar months. The default is 12 months. Each booking
 calendar keeps its own window in days or months. Lowering the entity limit

@@ -330,8 +330,10 @@ $bookingText = static function (string $key, ...$args) use ($langs): string {
 	return dol_escape_htmltag($langs->transnoentitiesnoconv($key, ...$args));
 };
 $bookingPage = dol_buildpath('/cdav/admin/booking.php', 1);
+// Browsers may still have the old script that enforced a fixed six-month limit.
+$bookingAdminScript = '/cdav/js/booking_admin.js?v='.substr(hash_file('sha256', dirname(__DIR__).'/js/booking_admin.js'), 0, 16);
 llxHeader('', $langs->trans('CDavBooking'), '', '', 0, 0,
-	array('/cdav/js/booking_admin.js', '/cdav/js/booking_admin_hours.js', '/cdav/js/booking_admin_timing.js'),
+	array($bookingAdminScript, '/cdav/js/booking_admin_hours.js', '/cdav/js/booking_admin_timing.js'),
 	array('/cdav/css/booking_admin.css', '/cdav/css/booking_admin_hours.css'));
 print load_fiche_titre($langs->trans('CDavBooking'), '', 'calendar');
 require dirname(__DIR__).'/tpl/booking_admin.tpl.php';

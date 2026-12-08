@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { createHash } = require('node:crypto');
 
 if (process.env.CDAV_LIVE_TEST !== '1' || !process.env.CDAV_BOOKING_BROWSER_FIXTURE) {
   throw new Error('Run tests/booking_browser.php against an explicitly isolated test instance.');
@@ -545,6 +546,10 @@ async function checkBranding(page) {
     const cap = admin.locator('#CDAV_BOOKING_MAX_HORIZON_MONTHS');
     const horizon = admin.locator('#horizon');
     const unit = admin.locator('#horizon_unit');
+    const scriptUrl = new URL(await admin.locator('script[src*="/cdav/js/booking_admin.js"]').getAttribute('src'), admin.url());
+    const scriptResponse = await admin.request.get(scriptUrl.href);
+    check(scriptResponse.ok() && scriptUrl.searchParams.get('v') === createHash('sha256').update(await scriptResponse.body()).digest('hex').slice(0, 16),
+      'A browser with a cached older booking editor fetches a new URL when the script changes');
     for (const months of [24, 12]) {
       await openSettings(admin, '#booking-global');
       await cap.fill(String(months));
@@ -974,6 +979,20 @@ async function checkBranding(page) {
       'Calendar navigation reaches the final permitted month');
     check(await page.locator('section.calendar a[rel=next]').count() === 0, 'The final month has no later navigation link');
     results.push({case: 'Monthly calendar and native six-month policy', lastMonth: fixture.six_month_limit.slice(0, 7), bounded: true});
+
+    await openSettings(admin, '#booking-rules');
+    await horizon.fill('12');
+    check(await horizon.evaluate(field => field.validity.valid), 'The old six-month profile can extend to the team ceiling');
+    await follow(admin, () => admin.locator('#booking-profile .button-save').click());
+    await admin.goto(knownProfileAdminUrl);
+    check(await horizon.inputValue() === '12' && await unit.inputValue() === 'months', 'The extended profile persists across a new request');
+    const farMonth = new Date(fixture.six_month_limit + 'T00:00:00Z');
+    farMonth.setUTCDate(1);
+    farMonth.setUTCMonth(farMonth.getUTCMonth() + 3);
+    const farDate = farMonth.toISOString().slice(0, 10);
+    response = await page.goto(publicUrl(farDate, 'en', {month: farDate.slice(0, 7)}));
+    check(response.status() === 200 && await page.locator('a.calendar-day').count() > 0,
+      'The same publication offers appointments nine months ahead after extending the profile');
 
     await page.goto(publicUrl(fixture.contiguous_date));
     check(fixture.contiguous_starts[1] - fixture.contiguous_starts[0] === 1800, 'Continuous fixture units are adjacent');
